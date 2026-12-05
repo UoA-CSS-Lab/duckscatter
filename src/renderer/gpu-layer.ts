@@ -1552,7 +1552,6 @@ export class GpuLayer {
       options.targetRenderTimeMs !== this.adaptiveLod.targetRenderTimeMs
     ) {
       this.adaptiveLod.setTargetRenderTimeMs(options.targetRenderTimeMs);
-      this.invalidateTiming();
       needsUniformUpdate = true;
     }
     if (options.pointAlpha !== undefined) {
@@ -1577,6 +1576,8 @@ export class GpuLayer {
     }
 
     if (needsUniformUpdate) {
+      // 点のサイズや描画パスが変わったら、以前の試行で決めた LOD の上下限を再利用しない。
+      this.invalidateTiming();
       this.updateUniforms();
     }
   }
@@ -1589,6 +1590,7 @@ export class GpuLayer {
   uploadFilterColumns(data: Float32Array): void {
     if (!this.context.device) return;
 
+    this.invalidateTiming();
     const requiredSize = this.totalPointCount * 16;
 
     if (!this.filterColumnsBuffer || data.byteLength > requiredSize) {
@@ -1622,6 +1624,7 @@ export class GpuLayer {
       fade?: { width: number; edges: 'both' | 'min' | 'max' };
     }[]
   ): void {
+    this.invalidateTiming();
     this.gpuFilterConditions = conditions;
     this.filterResultValid = false;
     this.updateUniforms();
@@ -1635,6 +1638,7 @@ export class GpuLayer {
   uploadVisibilityFlags(flags: Uint32Array, enabled: boolean): void {
     if (!this.context.device || !this.visibilityFlagsBuffer) return;
 
+    this.invalidateTiming();
     const requiredSize = flags.byteLength;
     const currentSize = Math.max(4, Math.ceil(this.totalPointCount / 32) * 4);
 
@@ -1665,6 +1669,7 @@ export class GpuLayer {
   clearVisibilityFlags(): void {
     if (!this.context.device || !this.visibilityFlagsBuffer) return;
 
+    this.invalidateTiming();
     const clearFlags = new Uint32Array(Math.ceil(this.totalPointCount / 32));
     clearFlags.fill(0xffffffff);
     this.context.device.queue.writeBuffer(this.visibilityFlagsBuffer, 0, clearFlags);
@@ -1678,6 +1683,7 @@ export class GpuLayer {
    * @param alpha 透明度 (0.0-1.0)
    */
   setPointAlpha(alpha: number): void {
+    this.invalidateTiming();
     this.pointAlpha = Math.max(0, Math.min(1, alpha));
     this.updateUniforms();
   }
@@ -1694,6 +1700,7 @@ export class GpuLayer {
    * @param scale サイズスケール (0.01以上)
    */
   setPointSizeScale(scale: number): void {
+    this.invalidateTiming();
     this.pointSizeScale = Math.max(0.01, scale);
     this.updateUniforms();
   }
@@ -1709,6 +1716,7 @@ export class GpuLayer {
    * フィルターされたポイントの表示モードを設定する
    */
   setFilteredPointDisplayMode(mode: FilteredPointDisplayMode): void {
+    this.invalidateTiming();
     this.filteredPointDisplayMode = mode;
     this.filterResultValid = false;
     this.updateUniforms();
@@ -1725,6 +1733,7 @@ export class GpuLayer {
    * selection の描画スタイルを更新する（部分指定可）。次回 render() に反映される。
    */
   setSelectionStyle(style: SelectionStyle): void {
+    this.invalidateTiming();
     this.selectionStyle = this.resolveSelectionStyle({ ...this.selectionStyle, ...style });
     this.updateUniforms();
   }
@@ -1747,6 +1756,7 @@ export class GpuLayer {
    * recededColor を指定すると、その色の点（例: 投稿フィルタ非該当の gray）も受動扱いにする。
    */
   setRecededClamp(opts: RecededClampOptions): void {
+    this.invalidateTiming();
     this.applyRecededClamp(opts);
     this.updateUniforms();
   }
