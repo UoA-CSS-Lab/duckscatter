@@ -11,7 +11,7 @@
 // consumers resolving the entrypoint's imports. So assert EVERY file emitted under
 // dist/ on disk is present in the tarball `npm pack` would produce.
 //
-// Run after `npm run build` (ci job) or after restoring the dist cache (publish job).
+// ビルド直後と、公開ジョブで成果物をダウンロードした直後に実行する。
 import { execSync } from 'node:child_process';
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -31,7 +31,9 @@ let emitted;
 try {
   emitted = walk('dist').map((p) => p.split('\\').join('/'));
 } catch {
-  console.error('::error::dist/ not found — run `npm run build`, or the dist cache restore failed.');
+  console.error(
+    '::error::dist/ not found. Build the library or download the build artifact before packing.'
+  );
   process.exit(1);
 }
 if (emitted.length === 0) {

@@ -8,6 +8,11 @@ on:
     paths-ignore:
       - '**.md'
 
+concurrency:
+  # 同じ PR に更新が来たときだけ、前の実行を取り消す。
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   ci:
     runs-on: ubuntu-latest
@@ -16,12 +21,18 @@ jobs:
     env:
       NPM_CONFIG_REGISTRY: https://npm.flatt.tech/
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            examples/react/package-lock.json
       - name: Setup Takumi Guard (npm)
-        uses: flatt-security/setup-takumi-guard-npm@v1
+        uses: flatt-security/setup-takumi-guard-npm@14f07d0cbc739b42a1b7c70a04c2b84cd1318ddd # v1
       - name: Verify npm registry is Takumi Guard
         run: |
           actual="$(npm config get registry)"
@@ -30,12 +41,8 @@ jobs:
             echo "::error::npm is not routed through Takumi Guard (registry=$actual)"
             exit 1
           fi
-      - uses: actions/cache@v6
-        with:
-          path: "**/node_modules"
-          key: ${{ hashFiles('package-lock.json', 'examples/react/package-lock.json') }}
-      - run: npm install
-      - run: npm install --prefix examples/react
+      - run: npm ci --prefer-offline
+      - run: npm ci --prefer-offline --prefix examples/react
       - name: build
         run: npm run build
       - name: Verify build output ships in the npm tarball
@@ -46,49 +53,48 @@ jobs:
         run: npm run lint:all
       - name: test
         run: npm run test
-      - uses: actions/cache/save@v6
+      - name: Upload build output for publishing
+        if: github.ref_type == 'tag'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: dist
-          key: dist-${{ github.sha }}
+          name: npm-dist
+          path: dist/
+          if-no-files-found: error
+          include-hidden-files: true
+          overwrite: true
 
   publish:
+    name: publish (${{ matrix.registry-url }})
     runs-on: ubuntu-slim
     needs:
       - ci
-    if: startsWith(github.ref, 'refs/tags/')
+    if: github.ref_type == 'tag'
     permissions:
       packages: write
       contents: read
     strategy:
+      fail-fast: false
       matrix:
-        registry-url:
-          - https://npm.pkg.github.com
-          - https://registry.npmjs.org
+        include:
+          - registry-url: https://npm.pkg.github.com
+            token-secret: GITHUB_TOKEN
+          - registry-url: https://registry.npmjs.org
+            token-secret: NPMJS_TOKEN
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        if: ${{ matrix.registry-url == 'https://npm.pkg.github.com' }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           registry-url: ${{ matrix.registry-url }}
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      - uses: actions/setup-node@v7
-        if: ${{ matrix.registry-url == 'https://registry.npmjs.org' }}
+      - name: Download build output
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          node-version: 24
-          registry-url: ${{ matrix.registry-url }}
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPMJS_TOKEN }}
-      - uses: actions/cache/restore@v6
-        with:
-          path: dist
-          key: dist-${{ github.sha }}
-      # Guard the workspace that is ACTUALLY published: if the dist cache restore
-      # above did not populate dist/ (cache miss / cache service issue), fail here
-      # instead of publishing a tarball without build output.
+          name: npm-dist
+          path: dist/
       - name: Verify build output ships in the npm tarball
         run: node .github/scripts/check-package-files.mjs
       - run: npm publish --registry ${{ matrix.registry-url }} --access public
         env:
-          NODE_AUTH_TOKEN: ${{ matrix.registry-url == 'https://npm.pkg.github.com' && secrets.GITHUB_TOKEN || secrets.NPMJS_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ secrets[matrix.token-secret] }}
