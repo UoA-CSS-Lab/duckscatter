@@ -11,9 +11,6 @@ export function ScatterPlotCanvas() {
   const isDraggingRef = useRef(false);
   const lastMouseRef = useRef({ x: 0, y: 0 });
   const [mousePosition, setMousePosition] = useState<{ x: number; y: number } | null>(null);
-  const [cardPointIds, setCardPointIds] = useState<readonly number[]>([]);
-  const hasPointCard =
-    state.hoveredPoint !== null && cardPointIds.includes(Number(state.hoveredPoint.__point_id__));
 
   useEffect(() => {
     if (canvasRef.current && !initializedRef.current) {
@@ -131,8 +128,8 @@ export function ScatterPlotCanvas() {
   return (
     <div ref={containerRef} className="absolute inset-0">
       <canvas ref={canvasRef} className="block w-full h-full" />
-      <PointCardOverlay onVisiblePointIdsChange={setCardPointIds} />
-      {(state.hoveredLabel || (state.hoveredPoint && !hasPointCard)) && mousePosition && (
+      <PointCardOverlay />
+      {(state.hoveredLabel || state.hoveredPoint) && mousePosition && (
         <HoverInfoDisplay mousePosition={mousePosition} />
       )}
       {state.isLoading && (
