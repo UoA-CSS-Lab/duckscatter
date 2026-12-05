@@ -1,19 +1,20 @@
 import { useState } from 'react';
-import { useScatterPlot } from '../context/ScatterPlotContext';
+import { useScatterPlot, useScatterPlotHover } from '../context/ScatterPlotContext';
 import { PointList } from './PointList';
 import { LabelList } from './LabelList';
 
 type Tab = 'points' | 'labels';
 
 export function HoverControlPanel() {
-  const { state, clearAllHover } = useScatterPlot();
+  const { clearAllHover } = useScatterPlot();
+  const { hoveredLabel, hoveredPoint } = useScatterPlotHover();
   const [activeTab, setActiveTab] = useState<Tab>('points');
 
   return (
     <div className="flex flex-col gap-3">
       <label className="text-sm font-medium text-zinc-700">Hover Control</label>
 
-      {/* Tabs */}
+      {/* 一覧の切り替え */}
       <div className="flex border-b border-zinc-200">
         <button
           onClick={() => setActiveTab('points')}
@@ -37,13 +38,11 @@ export function HoverControlPanel() {
         </button>
       </div>
 
-      {/* Tab content */}
       <div className="min-h-[200px]">
         {activeTab === 'points' && <PointList />}
         {activeTab === 'labels' && <LabelList />}
       </div>
 
-      {/* Clear button */}
       <button
         onClick={() => clearAllHover()}
         className="px-3 py-1.5 bg-zinc-200 text-zinc-700 text-sm rounded hover:bg-zinc-300"
@@ -51,15 +50,13 @@ export function HoverControlPanel() {
         Clear All Hover
       </button>
 
-      {/* Current hover state */}
+      {/* 現在のホバー対象 */}
       <div className="text-xs text-zinc-500 border-t border-zinc-200 pt-2">
         <div>
-          <span className="font-medium">Point:</span>{' '}
-          {state.hoveredPoint ? 'Hovered' : 'None'}
+          <span className="font-medium">Point:</span> {hoveredPoint ? 'Hovered' : 'None'}
         </div>
         <div>
-          <span className="font-medium">Label:</span>{' '}
-          {state.hoveredLabel ? state.hoveredLabel.text : 'None'}
+          <span className="font-medium">Label:</span> {hoveredLabel ? hoveredLabel.text : 'None'}
         </div>
       </div>
     </div>

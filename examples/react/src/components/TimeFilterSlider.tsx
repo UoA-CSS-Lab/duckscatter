@@ -4,27 +4,57 @@ import { useScatterPlot } from '../context/ScatterPlotContext';
 // 公開日は日単位なので、両端を UTC の日付境界に保つ。
 const SECONDS_PER_DAY = 24 * 60 * 60;
 
+// 両端の入力で同じつまみを使い、ブラウザごとの差分を一か所で管理する。
+const RANGE_INPUT_CLASS = `absolute w-full h-2 top-1/2 -translate-y-1/2 appearance-none bg-transparent pointer-events-none
+            [&::-webkit-slider-thumb]:pointer-events-auto
+            [&::-webkit-slider-thumb]:w-4
+            [&::-webkit-slider-thumb]:h-4
+            [&::-webkit-slider-thumb]:appearance-none
+            [&::-webkit-slider-thumb]:bg-blue-500
+            [&::-webkit-slider-thumb]:rounded-full
+            [&::-webkit-slider-thumb]:cursor-pointer
+            [&::-webkit-slider-thumb]:shadow-md
+            [&::-webkit-slider-thumb]:border-2
+            [&::-webkit-slider-thumb]:border-white
+            [&::-moz-range-thumb]:pointer-events-auto
+            [&::-moz-range-thumb]:w-4
+            [&::-moz-range-thumb]:h-4
+            [&::-moz-range-thumb]:appearance-none
+            [&::-moz-range-thumb]:bg-blue-500
+            [&::-moz-range-thumb]:rounded-full
+            [&::-moz-range-thumb]:cursor-pointer
+            [&::-moz-range-thumb]:shadow-md
+            [&::-moz-range-thumb]:border-2
+            [&::-moz-range-thumb]:border-white`;
+
 export function TimeFilterSlider() {
   const { state, updateTimeFilter } = useScatterPlot();
   const { timeRange } = state;
 
-  const [minValue, setMinValue] = useState<number>(0);
-  const [maxValue, setMaxValue] = useState<number>(0);
-  const [prevTimeRange, setPrevTimeRange] = useState(timeRange);
+  if (!timeRange) return null;
+  return (
+    <TimeRangeControl
+      key={`${timeRange.min}:${timeRange.max}`}
+      timeRange={timeRange}
+      updateTimeFilter={updateTimeFilter}
+    />
+  );
+}
 
-  // timeRangeが変更されたら値を更新（レンダー中のステート更新パターン）
-  if (timeRange !== prevTimeRange) {
-    setPrevTimeRange(timeRange);
-    if (timeRange) {
-      setMinValue(timeRange.min);
-      setMaxValue(timeRange.max);
-    }
-  }
+function TimeRangeControl({
+  timeRange,
+  updateTimeFilter,
+}: {
+  timeRange: { min: number; max: number };
+  updateTimeFilter: (min: number | null, max: number | null) => Promise<void>;
+}) {
+  const [minValue, setMinValue] = useState(timeRange.min);
+  const [maxValue, setMaxValue] = useState(timeRange.max);
 
   const handleMinChange = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
       const newMin = parseFloat(e.target.value);
-      // maxValueを超えないように制限
+      // 下端が上端を超えないようにする。
       const clampedMin = Math.min(newMin, maxValue);
       setMinValue(clampedMin);
       updateTimeFilter(clampedMin, maxValue);
@@ -35,7 +65,7 @@ export function TimeFilterSlider() {
   const handleMaxChange = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
       const newMax = parseFloat(e.target.value);
-      // minValueを下回らないように制限
+      // 上端が下端を下回らないようにする。
       const clampedMax = Math.max(newMax, minValue);
       setMaxValue(clampedMax);
       updateTimeFilter(minValue, clampedMax);
@@ -44,11 +74,9 @@ export function TimeFilterSlider() {
   );
 
   const handleReset = useCallback(() => {
-    if (timeRange) {
-      setMinValue(timeRange.min);
-      setMaxValue(timeRange.max);
-      updateTimeFilter(null, null);
-    }
+    setMinValue(timeRange.min);
+    setMaxValue(timeRange.max);
+    void updateTimeFilter(null, null);
   }, [timeRange, updateTimeFilter]);
 
   // SQL が返す UNIX 秒を UTC の公開日として表示する。
@@ -60,11 +88,6 @@ export function TimeFilterSlider() {
       day: 'numeric',
     });
   };
-
-  // 範囲が未取得の場合は非表示
-  if (!timeRange) {
-    return null;
-  }
 
   // 選択範囲の割合を計算（トラックのハイライト用）
   const range = timeRange.max - timeRange.min;
@@ -105,27 +128,7 @@ export function TimeFilterSlider() {
           step={SECONDS_PER_DAY}
           value={minValue}
           onChange={handleMinChange}
-          className="absolute w-full h-2 top-1/2 -translate-y-1/2 appearance-none bg-transparent pointer-events-none
-            [&::-webkit-slider-thumb]:pointer-events-auto
-            [&::-webkit-slider-thumb]:w-4
-            [&::-webkit-slider-thumb]:h-4
-            [&::-webkit-slider-thumb]:appearance-none
-            [&::-webkit-slider-thumb]:bg-blue-500
-            [&::-webkit-slider-thumb]:rounded-full
-            [&::-webkit-slider-thumb]:cursor-pointer
-            [&::-webkit-slider-thumb]:shadow-md
-            [&::-webkit-slider-thumb]:border-2
-            [&::-webkit-slider-thumb]:border-white
-            [&::-moz-range-thumb]:pointer-events-auto
-            [&::-moz-range-thumb]:w-4
-            [&::-moz-range-thumb]:h-4
-            [&::-moz-range-thumb]:appearance-none
-            [&::-moz-range-thumb]:bg-blue-500
-            [&::-moz-range-thumb]:rounded-full
-            [&::-moz-range-thumb]:cursor-pointer
-            [&::-moz-range-thumb]:shadow-md
-            [&::-moz-range-thumb]:border-2
-            [&::-moz-range-thumb]:border-white"
+          className={RANGE_INPUT_CLASS}
         />
 
         {/* 最大値スライダー */}
@@ -137,27 +140,7 @@ export function TimeFilterSlider() {
           step={SECONDS_PER_DAY}
           value={maxValue}
           onChange={handleMaxChange}
-          className="absolute w-full h-2 top-1/2 -translate-y-1/2 appearance-none bg-transparent pointer-events-none
-            [&::-webkit-slider-thumb]:pointer-events-auto
-            [&::-webkit-slider-thumb]:w-4
-            [&::-webkit-slider-thumb]:h-4
-            [&::-webkit-slider-thumb]:appearance-none
-            [&::-webkit-slider-thumb]:bg-blue-500
-            [&::-webkit-slider-thumb]:rounded-full
-            [&::-webkit-slider-thumb]:cursor-pointer
-            [&::-webkit-slider-thumb]:shadow-md
-            [&::-webkit-slider-thumb]:border-2
-            [&::-webkit-slider-thumb]:border-white
-            [&::-moz-range-thumb]:pointer-events-auto
-            [&::-moz-range-thumb]:w-4
-            [&::-moz-range-thumb]:h-4
-            [&::-moz-range-thumb]:appearance-none
-            [&::-moz-range-thumb]:bg-blue-500
-            [&::-moz-range-thumb]:rounded-full
-            [&::-moz-range-thumb]:cursor-pointer
-            [&::-moz-range-thumb]:shadow-md
-            [&::-moz-range-thumb]:border-2
-            [&::-moz-range-thumb]:border-white"
+          className={RANGE_INPUT_CLASS}
         />
       </div>
 

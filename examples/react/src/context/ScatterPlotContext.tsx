@@ -3,8 +3,8 @@ import {
   useContext,
   useState,
   useCallback,
+  useMemo,
   useRef,
-  useEffect,
   type ReactNode,
 } from 'react';
 import type {
@@ -23,9 +23,8 @@ import {
   type ClusterColor,
   type PointColorMode,
 } from '../utils/clusterColors';
-
-// 公開日（YYYYMMDD）を UNIX 秒へ変換し、範囲の取得と GPU フィルターで同じ式を使う。
-const PUBLISH_TIME_SQL = "epoch(strptime(CAST(publish_date AS VARCHAR), '%Y%m%d'))";
+import { PUBLISH_TIME_SQL, readDataSummary, readPointPage } from '../utils/pointQueries';
+import type { DataSummary, PointListItem } from '../utils/pointQueries';
 
 export const DEFAULT_LABEL_FONT_SIZE = 12;
 
@@ -33,11 +32,8 @@ interface ScatterPlotState {
   isInitialized: boolean;
   isLoading: boolean;
   error: string | null;
-  hoveredPoint: Record<string, unknown> | null;
-  hoveredLabel: Label | null;
   pointCount: number | null;
   hasHeadlineText: boolean;
-  hasClusterId: boolean;
   hasClusterColors: boolean;
   colorMode: PointColorMode;
   pointColor: string;
@@ -47,61 +43,6 @@ interface ScatterPlotState {
   labels: Label[];
   /** 公開日の範囲（UNIX 秒の min/max） */
   timeRange: { min: number; max: number } | null;
-}
-
-export interface PointListItem {
-  id: number;
-  x: number;
-  y: number;
-  headlineText: string | null;
-  publishDate: number | null;
-}
-
-type DataSummary = Pick<
-  ScatterPlotState,
-  'pointCount' | 'timeRange' | 'hasHeadlineText' | 'hasClusterId'
->;
-
-/** 読み込んだ列を確認し、公開日を持つデータだけに日付フィルターを登録する。 */
-async function readDataSummary(plot: ScatterPlot): Promise<DataSummary> {
-  const schema = await plot.runQuery('DESCRIBE parquet_data');
-  const columnNames = schema?.columnData.get('column_name');
-  if (!schema || !columnNames) {
-    throw new Error('Failed to read the Parquet schema.');
-  }
-  const columns = new Set<string>();
-  for (let i = 0; i < schema.rowCount; i++) {
-    columns.add(String(columnNames.get(i)));
-  }
-
-  const hasPublishDate = columns.has('publish_date');
-  const timeColumns = hasPublishDate
-    ? `MIN(${PUBLISH_TIME_SQL}) AS min_time, MAX(${PUBLISH_TIME_SQL}) AS max_time`
-    : 'NULL AS min_time, NULL AS max_time';
-  const result = await plot.runQuery(`SELECT COUNT(*) AS count, ${timeColumns} FROM parquet_data`);
-  if (!result || result.rowCount === 0) {
-    throw new Error('Failed to read the Parquet summary.');
-  }
-
-  // Arrow の列は配列添字ではなく get() で読む。NULL を epoch の 0 秒に変換しない。
-  const pointCount = Number(result?.columnData.get('count')?.get(0) ?? 0);
-  const min = result?.columnData.get('min_time')?.get(0);
-  const max = result?.columnData.get('max_time')?.get(0);
-  const timeRange =
-    min != null && max != null && Number.isFinite(Number(min)) && Number.isFinite(Number(max))
-      ? { min: Number(min), max: Number(max) }
-      : null;
-
-  await plot.update({
-    data: { gpuFilterColumns: timeRange ? [PUBLISH_TIME_SQL] : [] },
-  });
-
-  return {
-    pointCount,
-    timeRange,
-    hasHeadlineText: columns.has('headline_text'),
-    hasClusterId: columns.has('cluster_id'),
-  };
 }
 
 /** 未対応のデータでは単色に戻し、存在しないクラスタ列を SQL に含めない。 */
@@ -120,8 +61,7 @@ function getPointColorSettings(
 interface ScatterPlotContextValue {
   plot: ScatterPlot | null;
   state: ScatterPlotState;
-  initializePlot: (canvas: HTMLCanvasElement) => Promise<void>;
-  updateSize: (sizeSql: string) => Promise<void>;
+  initializePlot: (canvas: HTMLCanvasElement, signal: AbortSignal) => Promise<void>;
   updateColorMode: (mode: PointColorMode) => Promise<void>;
   updatePointColor: (color: string) => Promise<void>;
   updateSearch: (searchText: string) => Promise<void>;
@@ -144,24 +84,29 @@ interface ScatterPlotContextValue {
   clearAllHover: () => void;
   // 一覧のデータ
   fetchPoints: (page: number, pageSize: number) => Promise<PointListItem[]>;
-  getLabels: () => Label[];
 }
 
 const ScatterPlotContext = createContext<ScatterPlotContextValue | null>(null);
 
+interface ScatterPlotHover {
+  hoveredPoint: Record<string, unknown> | null;
+  hoveredLabel: Label | null;
+}
+
+const ScatterPlotHoverContext = createContext<ScatterPlotHover | null>(null);
+
 export function ScatterPlotProvider({ children }: { children: ReactNode }) {
   const plotRef = useRef<ScatterPlot | null>(null);
+  const [plot, setPlot] = useState<ScatterPlot | null>(null);
+  const initializationRef = useRef<Promise<void>>(Promise.resolve());
   const dataSummaryRef = useRef<DataSummary | null>(null);
   const clusterColorsRef = useRef<ClusterColor[]>([]);
   const [state, setState] = useState<ScatterPlotState>({
     isInitialized: false,
     isLoading: false,
     error: null,
-    hoveredPoint: null,
-    hoveredLabel: null,
     pointCount: null,
     hasHeadlineText: false,
-    hasClusterId: false,
     hasClusterColors: false,
     colorMode: 'cluster',
     pointColor: DEFAULT_POINT_COLOR,
@@ -170,141 +115,153 @@ export function ScatterPlotProvider({ children }: { children: ReactNode }) {
     timeRange: null,
   });
 
+  const [hover, setHover] = useState<ScatterPlotHover>({
+    hoveredPoint: null,
+    hoveredLabel: null,
+  });
+
   const filtersRef = useRef<{
-    searchText: string;
-    sizeSql: string;
-    colorSql: string;
     colorMode: PointColorMode;
     pointColor: string;
     labelFontSize: number;
-    timeRangeFilter: { min: number | null; max: number | null };
   }>({
-    searchText: '',
-    sizeSql: '5::FLOAT',
-    colorSql: buildSingleColorSql(DEFAULT_POINT_COLOR),
     colorMode: 'cluster',
     pointColor: DEFAULT_POINT_COLOR,
     labelFontSize: DEFAULT_LABEL_FONT_SIZE,
-    timeRangeFilter: { min: null, max: null },
   });
 
-  const buildWhereConditions = useCallback((): WhereCondition[] => {
-    const conditions: WhereCondition[] = [];
-    if (dataSummaryRef.current?.hasHeadlineText && filtersRef.current.searchText) {
-      conditions.push({
-        type: 'string',
-        column: 'headline_text',
-        operator: 'contains',
-        value: filtersRef.current.searchText,
-      });
-    }
-    return conditions;
-  }, []);
-
-  const initializePlot = useCallback(async (canvas: HTMLCanvasElement) => {
-    const { ScatterPlot } = await import('@uoa-css-lab/duckscatter');
-
-    setState((s) => ({ ...s, isLoading: true, error: null }));
-
-    const plot = new ScatterPlot({
-      canvas,
-      dataUrl: `${import.meta.env.BASE_URL}abcnews-embeddinggemma2-umap.parquet`,
-      data: {
-        sizeSql: filtersRef.current.sizeSql,
-        colorSql: filtersRef.current.colorSql,
-      },
-      gpu: {
-        backgroundColor: { r: 0.85, g: 0.85, b: 0.85, a: 1.0 },
-      },
-      labels: {
-        url: `${import.meta.env.BASE_URL}abcnews-clusters.geojson`,
-        fontSize: filtersRef.current.labelFontSize,
-        onClick: (label) => {
-          console.log('Label clicked:', label);
-        },
-        hoverOutlineOptions: {
-          enabled: true,
-          color: '#ffffff',
-          width: 2,
-        },
-      },
-      interaction: {
-        onPointHover: (data) => {
-          setState((s) => ({ ...s, hoveredPoint: data }));
-        },
-        onLabelHover: (label) => {
-          setState((s) => ({ ...s, hoveredLabel: label }));
-        },
-      },
-    });
-
-    let initializationError: string | undefined;
-    plot.on('error', (error) => {
-      const message = `[${error.code}] ${error.message}`;
-      // 初期化失敗後の後続エラーで、原因の詳しい診断を上書きしない。
-      if (error.severity === 'fatal') initializationError ??= message;
-      setState((s) => ({ ...s, error: initializationError ?? message }));
-    });
-
-    try {
-      await plot.initialize();
-      if (initializationError) throw new Error(initializationError);
-      const summary = await readDataSummary(plot);
-      const colors = readClusterColors(plot.getLabels());
-      await replaceClusterColorTable((sql) => plot.runQuery(sql), colors);
-      const colorSettings = getPointColorSettings(
-        filtersRef.current.colorMode,
-        filtersRef.current.pointColor,
-        summary.hasClusterId,
-        colors
-      );
-      // スキーマとラベルを確認してから、既存の色更新経路でクラスタ色を適用する。
-      await plot.update({ data: { colorSql: colorSettings.colorSql } });
-      clusterColorsRef.current = colors;
-      filtersRef.current.colorMode = colorSettings.colorMode;
-      filtersRef.current.colorSql = colorSettings.colorSql;
-      dataSummaryRef.current = summary;
-      plotRef.current = plot;
-      plot.render();
-
+  const initializePlot = useCallback((canvas: HTMLCanvasElement, signal: AbortSignal) => {
+    const initialize = async () => {
+      if (signal.aborted) return;
+      setPlot(null);
+      setHover({ hoveredPoint: null, hoveredLabel: null });
       setState((s) => ({
         ...s,
-        ...summary,
-        colorMode: colorSettings.colorMode,
-        hasClusterColors: colorSettings.hasClusterColors,
-        labels: plot.getLabels(),
-        isInitialized: true,
-        isLoading: false,
+        isInitialized: false,
+        isLoading: true,
+        error: null,
+        timeRange: null,
       }));
-    } catch (e) {
-      let message = e instanceof Error ? e.message : 'Failed to initialize';
-      // 初期化に失敗して参照を保持しない場合も、GPU の監視とリソースを残さない。
-      await plot.destroy().catch((cleanupError: unknown) => {
-        message += `\nPlot cleanup failed: ${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}`;
-      });
-      setState((s) => ({
-        ...s,
-        isLoading: false,
-        error: message,
-      }));
-    }
-  }, []);
+      let pendingPlot: ScatterPlot | undefined;
+      try {
+        const { ScatterPlot } = await import('@uoa-css-lab/duckscatter');
+        if (signal.aborted) return;
+        const plot = new ScatterPlot({
+          canvas,
+          dataUrl: `${import.meta.env.BASE_URL}abcnews-embeddinggemma2-umap.parquet`,
+          data: {
+            sizeSql: '5::FLOAT',
+            // 色テーブルを作る前は、クラスタ色の SQL を参照できない。
+            colorSql: buildSingleColorSql(filtersRef.current.pointColor),
+          },
+          gpu: {
+            backgroundColor: { r: 0.85, g: 0.85, b: 0.85, a: 1.0 },
+          },
+          labels: {
+            url: `${import.meta.env.BASE_URL}abcnews-clusters.geojson`,
+            fontSize: filtersRef.current.labelFontSize,
+            onClick: (label) => {
+              console.log('Label clicked:', label);
+            },
+            hoverOutlineOptions: {
+              enabled: true,
+              color: '#ffffff',
+              width: 2,
+            },
+          },
+          interaction: {
+            onPointHover: (data) => {
+              if (signal.aborted) return;
+              setHover((previous) => ({ ...previous, hoveredPoint: data }));
+            },
+            onLabelHover: (label) => {
+              if (signal.aborted) return;
+              setHover((previous) => ({ ...previous, hoveredLabel: label }));
+            },
+          },
+        });
 
-  const updateSize = useCallback(
-    async (sizeSql: string) => {
-      if (!plotRef.current) return;
-      filtersRef.current.sizeSql = sizeSql;
-      await plotRef.current.update({
-        data: {
-          sizeSql,
-          colorSql: filtersRef.current.colorSql,
-          whereConditions: buildWhereConditions(),
-        },
-      });
-      plotRef.current.render();
-    },
-    [buildWhereConditions]
-  );
+        pendingPlot = plot;
+        let initializationError: string | undefined;
+        plot.on('error', (error) => {
+          if (signal.aborted) return;
+          const message = `[${error.code}] ${error.message}`;
+          // 初期化失敗後の後続エラーで、原因の詳しい診断を上書きしない。
+          if (error.severity === 'fatal') initializationError ??= message;
+          setState((s) => ({ ...s, error: initializationError ?? message }));
+        });
+
+        await plot.initialize();
+        if (signal.aborted) return;
+        if (initializationError) throw new Error(initializationError);
+        const runQuery: ScatterPlot['runQuery'] = (sql) => plot.runQuery(sql);
+        const summary = await readDataSummary(runQuery);
+        if (signal.aborted) return;
+        await plot.update({
+          data: { gpuFilterColumns: summary.timeRange ? [PUBLISH_TIME_SQL] : [] },
+        });
+        if (signal.aborted) return;
+        const colors = readClusterColors(plot.getLabels());
+        await replaceClusterColorTable(runQuery, colors);
+        if (signal.aborted) return;
+        const colorSettings = getPointColorSettings(
+          filtersRef.current.colorMode,
+          filtersRef.current.pointColor,
+          summary.hasClusterId,
+          colors
+        );
+        // スキーマとラベルを確認してから、既存の色更新経路でクラスタ色を適用する。
+        await plot.update({ data: { colorSql: colorSettings.colorSql } });
+        if (signal.aborted) return;
+        signal.addEventListener(
+          'abort',
+          () => {
+            // 初期化済みのリソースはキャンバスを外す時点で破棄する。
+            plotRef.current = null;
+            initializationRef.current = plot
+              .destroy()
+              .catch((error: unknown) => console.error('Plot cleanup failed:', error));
+          },
+          { once: true }
+        );
+        pendingPlot = undefined;
+        clusterColorsRef.current = colors;
+        filtersRef.current.colorMode = colorSettings.colorMode;
+        dataSummaryRef.current = summary;
+        plotRef.current = plot;
+        setPlot(plot);
+
+        setState((s) => ({
+          ...s,
+          pointCount: summary.pointCount,
+          timeRange: summary.timeRange,
+          hasHeadlineText: summary.hasHeadlineText,
+          colorMode: colorSettings.colorMode,
+          hasClusterColors: colorSettings.hasClusterColors,
+          labels: plot.getLabels(),
+          isInitialized: true,
+          isLoading: false,
+        }));
+      } catch (error) {
+        if (!signal.aborted) {
+          const message = error instanceof Error ? error.message : 'Failed to initialize';
+          setState((s) => ({ ...s, isLoading: false, error: message }));
+        }
+      } finally {
+        // 初期化中の取り外しでは、進行中の処理が戻ってから GPU と DuckDB を解放する。
+        if (pendingPlot) {
+          await pendingPlot.destroy().catch((error: unknown) => {
+            console.error('Plot cleanup failed:', error);
+          });
+        }
+      }
+    };
+
+    // 同じキャンバスへの再初期化は、前の処理と解放が終わってから始める。
+    const pending = initializationRef.current.then(initialize);
+    initializationRef.current = pending;
+    return pending;
+  }, []);
 
   const applyPointColor = useCallback(async (mode: PointColorMode, pointColor: string) => {
     const plot = plotRef.current;
@@ -319,7 +276,6 @@ export function ScatterPlotProvider({ children }: { children: ReactNode }) {
       summary.hasClusterId,
       clusterColorsRef.current
     );
-    filtersRef.current.colorSql = settings.colorSql;
     filtersRef.current.colorMode = settings.colorMode;
     filtersRef.current.pointColor = pointColor;
     await plot.update({ data: { colorSql: settings.colorSql } });
@@ -338,24 +294,17 @@ export function ScatterPlotProvider({ children }: { children: ReactNode }) {
     [applyPointColor]
   );
 
-  const updateSearch = useCallback(
-    async (searchText: string) => {
-      if (!plotRef.current) return;
-      if (searchText && !dataSummaryRef.current?.hasHeadlineText) {
-        throw new Error('Headline search requires the headline_text column.');
-      }
-      filtersRef.current.searchText = searchText;
-      await plotRef.current.update({
-        data: {
-          sizeSql: filtersRef.current.sizeSql,
-          colorSql: filtersRef.current.colorSql,
-          whereConditions: buildWhereConditions(),
-        },
-      });
-      plotRef.current.render();
-    },
-    [buildWhereConditions]
-  );
+  const updateSearch = useCallback(async (searchText: string) => {
+    const plot = plotRef.current;
+    if (!plot) return;
+    if (searchText && !dataSummaryRef.current?.hasHeadlineText) {
+      throw new Error('Headline search requires the headline_text column.');
+    }
+    const whereConditions: WhereCondition[] = searchText
+      ? [{ type: 'string', column: 'headline_text', operator: 'contains', value: searchText }]
+      : [];
+    await plot.update({ data: { whereConditions } });
+  }, []);
 
   // ホバーの操作
   const setPointHover = useCallback(async (pointId: number): Promise<boolean> => {
@@ -374,41 +323,35 @@ export function ScatterPlotProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const updateLabelFilter = useCallback((searchText: string) => {
-    if (!plotRef.current) return;
-    if (searchText.trim() === '') {
-      plotRef.current.update({
-        labels: {
-          filterLambda: null,
-        },
-      });
-    } else {
-      const lowerSearch = searchText.toLowerCase();
-      plotRef.current.update({
-        labels: {
-          filterLambda: (properties) => {
-            // 新データのラベル名と説明文を同じ検索対象にする。
-            return [
-              properties.cluster_label,
-              properties.cluster_label_50,
-              properties.title,
-              properties.cluster_description,
-              properties.summary,
-            ].some(
-              (value) => typeof value === 'string' && value.toLowerCase().includes(lowerSearch)
-            );
-          },
-        },
-      });
-    }
-    plotRef.current.render();
+    const plot = plotRef.current;
+    if (!plot) return;
+    const lowerSearch = searchText.toLowerCase();
+    void plot.update({
+      labels: {
+        filterLambda:
+          searchText.trim() === ''
+            ? null
+            : (properties) =>
+                // ラベル名と説明文を同じ検索対象にする。
+                [
+                  properties.cluster_label,
+                  properties.cluster_label_50,
+                  properties.title,
+                  properties.cluster_description,
+                  properties.summary,
+                ].some(
+                  (value) => typeof value === 'string' && value.toLowerCase().includes(lowerSearch)
+                ),
+      },
+    });
   }, []);
 
   const updateTimeFilter = useCallback(async (min: number | null, max: number | null) => {
-    if (!plotRef.current) return;
+    const plot = plotRef.current;
+    if (!plot) return;
     if ((min !== null || max !== null) && !dataSummaryRef.current?.timeRange) {
       throw new Error('Publish date filtering requires a valid publish_date column.');
     }
-    filtersRef.current.timeRangeFilter = { min, max };
 
     // GPU 側のフィルター条件を構築する。
     const gpuConditions: GpuWhereCondition[] = [];
@@ -420,14 +363,7 @@ export function ScatterPlotProvider({ children }: { children: ReactNode }) {
       });
     }
 
-    await plotRef.current.update({
-      data: {
-        sizeSql: filtersRef.current.sizeSql,
-        colorSql: filtersRef.current.colorSql,
-        gpuWhereConditions: gpuConditions,
-      },
-    });
-    plotRef.current.render();
+    await plot.update({ data: { gpuWhereConditions: gpuConditions } });
   }, []);
 
   const updatePointAlpha = useCallback((alpha: number) => {
@@ -446,7 +382,6 @@ export function ScatterPlotProvider({ children }: { children: ReactNode }) {
     const plot = plotRef.current;
     if (!plot) return;
     await plot.update({ labels: { fontSize } });
-    plot.render();
   }, []);
 
   const updateFilteredPointDisplayMode = useCallback((mode: 'hidden' | 'grayed') => {
@@ -462,76 +397,56 @@ export function ScatterPlotProvider({ children }: { children: ReactNode }) {
   }, []);
 
   // 一覧のデータ取得
-  const fetchPoints = useCallback(
-    async (page: number, pageSize: number): Promise<PointListItem[]> => {
-      if (!plotRef.current) return [];
-      const offset = page * pageSize;
-      const result = await plotRef.current.runQuery(
-        `SELECT rowid AS __point_id__, * FROM parquet_data ORDER BY rowid LIMIT ${pageSize} OFFSET ${offset}`
-      );
-      if (!result || result.rowCount === 0) return [];
+  const fetchPoints = useCallback(async (page: number, pageSize: number) => {
+    const plot = plotRef.current;
+    return plot ? readPointPage((sql) => plot.runQuery(sql), page, pageSize) : [];
+  }, []);
 
-      const idCol = result.columnData.get('__point_id__');
-      const xCol = result.columnData.get('x');
-      const yCol = result.columnData.get('y');
-      const headlineCol = result.columnData.get('headline_text');
-      const dateCol = result.columnData.get('publish_date');
-
-      const points: PointListItem[] = [];
-      for (let i = 0; i < result.rowCount; i++) {
-        points.push({
-          id: Number(idCol?.get(i)),
-          x: Number(xCol?.get(i)),
-          y: Number(yCol?.get(i)),
-          // 存在しない属性列は、一覧で空欄として扱う。
-          headlineText: headlineCol?.get(i) ?? null,
-          publishDate: dateCol?.get(i) ?? null,
-        });
-      }
-      return points;
-    },
-    []
+  // ホバーの変更で、設定や性能表示に同じ値を再配信しない。
+  const value = useMemo<ScatterPlotContextValue>(
+    () => ({
+      plot,
+      state,
+      initializePlot,
+      updateColorMode,
+      updatePointColor,
+      updateSearch,
+      updateLabelFilter,
+      updateTimeFilter,
+      updatePointAlpha,
+      updatePointSizeScale,
+      updateLabelFontSize,
+      updatePointCardLimit,
+      updateFilteredPointDisplayMode,
+      setPointHover,
+      setLabelHover,
+      clearAllHover,
+      fetchPoints,
+    }),
+    [
+      plot,
+      state,
+      initializePlot,
+      updateColorMode,
+      updatePointColor,
+      updateSearch,
+      updateLabelFilter,
+      updateTimeFilter,
+      updatePointAlpha,
+      updatePointSizeScale,
+      updateLabelFontSize,
+      updatePointCardLimit,
+      updateFilteredPointDisplayMode,
+      setPointHover,
+      setLabelHover,
+      clearAllHover,
+      fetchPoints,
+    ]
   );
 
-  const getLabels = useCallback((): Label[] => {
-    if (!plotRef.current) return [];
-    return plotRef.current.getLabels();
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      if (plotRef.current) {
-        plotRef.current.destroy();
-        plotRef.current = null;
-      }
-    };
-  }, []);
-
   return (
-    <ScatterPlotContext.Provider
-      value={{
-        plot: plotRef.current,
-        state,
-        initializePlot,
-        updateSize,
-        updateColorMode,
-        updatePointColor,
-        updateSearch,
-        updateLabelFilter,
-        updateTimeFilter,
-        updatePointAlpha,
-        updatePointSizeScale,
-        updateLabelFontSize,
-        updatePointCardLimit,
-        updateFilteredPointDisplayMode,
-        setPointHover,
-        setLabelHover,
-        clearAllHover,
-        fetchPoints,
-        getLabels,
-      }}
-    >
-      {children}
+    <ScatterPlotContext.Provider value={value}>
+      <ScatterPlotHoverContext.Provider value={hover}>{children}</ScatterPlotHoverContext.Provider>
     </ScatterPlotContext.Provider>
   );
 }
@@ -542,4 +457,12 @@ export function useScatterPlot() {
     throw new Error('useScatterPlot must be used within ScatterPlotProvider');
   }
   return context;
+}
+
+export function useScatterPlotHover() {
+  const hover = useContext(ScatterPlotHoverContext);
+  if (!hover) {
+    throw new Error('useScatterPlotHover must be used within ScatterPlotProvider');
+  }
+  return hover;
 }
