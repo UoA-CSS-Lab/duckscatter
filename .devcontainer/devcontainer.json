@@ -7,8 +7,7 @@
     "vscode": {
       "extensions": [
         "dbaeumer.vscode-eslint",
-        "esbenp.prettier-vscode",
-        "ms-vscode.vscode-typescript-next"
+        "esbenp.prettier-vscode"
       ]
     }
   }
