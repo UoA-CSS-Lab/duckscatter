@@ -62,8 +62,8 @@ export class DataLayer {
   private repository: ParquetReader | null = null;
   /** ポイントサイズのSQL式 */
   private sizeSql: string = '3';
-  /** ポイント色のSQL式（ARGB形式: a=0.3, r=0.3, g=0.3, b=0.8） */
-  private colorSql: string = '0x4D4D4DCC';
+  /** DuckDB が解釈できる 32 ビット整数式。ARGB のビット列は 0x4D4D4DCC。 */
+  private colorSql: string = '1296911820::INTEGER';
   /** フィルタリング用のWHERE条件 */
   private whereConditions: WhereCondition[] = [];
   /** GPUでフィルタリングするカラム名 */

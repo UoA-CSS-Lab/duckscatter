@@ -115,7 +115,7 @@ const plot = new ScatterPlot({
   dataUrl: string,            // ParquetファイルのURL
   data: {
     sizeSql?: string,                         // サイズ計算SQL式（デフォルト: "3"）
-    colorSql?: string,                        // 色計算SQL式（ARGB 32bit整数、デフォルト: "0x4D4D4DCC"）
+    colorSql?: string,                        // 色計算 SQL 式（ARGB 32 ビット整数、既定: "1296911820::INTEGER"）
     reloadPoints?: boolean,                   // update() 時に全点の描画属性を再取得（SQL の参照値を変更した場合）
     whereConditions?: WhereCondition[],       // フィルタ条件（CPU側）
     gpuFilterColumns?: string[],              // GPUフィルタリング用カラム名（最大4つ）
