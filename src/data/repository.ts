@@ -29,21 +29,18 @@ export class ParquetReader {
     const JSDELIVR_BUNDLES = duckdb.getJsDelivrBundles();
     const bundle = await duckdb.selectBundle(JSDELIVR_BUNDLES);
 
-    const worker_url = URL.createObjectURL(
+    const workerUrl = URL.createObjectURL(
       new Blob([`importScripts("${bundle.mainWorker}");`], { type: 'text/javascript' })
     );
 
-    const worker = new Worker(worker_url);
-    // 既定は VoidLogger。ConsoleLogger は全クエリ（hover の per-point SELECT を含む）を
-    // INFO レベルで console.log するため、マウス移動時にログが氾濫し性能/可読性を損なう。
-    const logger = new duckdb.VoidLogger();
-
-    this.db = new duckdb.AsyncDuckDB(logger, worker);
-    await this.db.instantiate(bundle.mainModule, bundle.pthreadWorker);
-
-    URL.revokeObjectURL(worker_url);
-
-    this.conn = await this.db.connect();
+    try {
+      // ホバー時の個々の問い合わせを出力しないようにする。
+      this.db = new duckdb.AsyncDuckDB(new duckdb.VoidLogger(), new Worker(workerUrl));
+      await this.db.instantiate(bundle.mainModule, bundle.pthreadWorker);
+      this.conn = await this.db.connect();
+    } finally {
+      URL.revokeObjectURL(workerUrl);
+    }
   }
 
   /**
@@ -79,16 +76,15 @@ export class ParquetReader {
 
   /**
    * SQLクエリを実行し、結果を返す
-   * @param queryObj toStringメソッドを持つクエリオブジェクト
+   * @param query SQL 文字列、または SQL を返す toString() を持つオブジェクト
    * @returns クエリ結果のParquetData
    */
-  async query(queryObj: any): Promise<ParquetData> {
+  async query(query: string | { toString(): string }): Promise<ParquetData> {
     if (!this.conn) {
       throw new Error(ERROR_DB_NOT_INITIALIZED);
     }
 
-    const rawSql = queryObj.toString();
-    const result = await this.conn.query(rawSql);
+    const result = await this.conn.query(query.toString());
 
     const columns = result.schema.fields.map((field) => field.name);
     const columnData = new Map<string, any>();
@@ -146,13 +142,13 @@ export class ParquetReader {
    * データベース接続を閉じてリソースを解放する
    */
   async close(): Promise<void> {
-    if (this.conn) {
-      await this.conn.close();
-      this.conn = null;
-    }
-    if (this.db) {
-      await this.db.terminate();
-      this.db = null;
+    const { conn, db } = this;
+    this.conn = null;
+    this.db = null;
+    try {
+      await conn?.close();
+    } finally {
+      await db?.terminate();
     }
   }
 }
@@ -163,6 +159,18 @@ export class ParquetReader {
  */
 export async function createParquetReader(): Promise<ParquetReader> {
   const reader = new ParquetReader();
-  await reader.initialize();
-  return reader;
+  try {
+    await reader.initialize();
+    return reader;
+  } catch (error) {
+    // 初期化途中で失敗した場合にも、取得済みのワーカーを解放する。
+    try {
+      await reader.close();
+    } catch (cleanupError) {
+      throw new AggregateError([error, cleanupError], 'DuckDB initialization and cleanup failed', {
+        cause: cleanupError,
+      });
+    }
+    throw error;
+  }
 }

@@ -1,5 +1,5 @@
-import { useLayoutEffect, useMemo, useRef } from 'react';
-import { useScatterPlot } from '../context/ScatterPlotContext';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useScatterPlotHover } from '../context/ScatterPlotContext';
 import { formatPublishDate } from '../utils/formatPublishDate';
 
 /** 空の説明や型の異なる値を、そのまま本文として表示しない。 */
@@ -8,15 +8,33 @@ function readText(value: unknown): string | null {
 }
 
 interface HoverInfoDisplayProps {
-  mousePosition: { x: number; y: number };
+  containerRef: RefObject<HTMLDivElement | null>;
 }
 
-export function HoverInfoDisplay({ mousePosition }: HoverInfoDisplayProps) {
-  const { state } = useScatterPlot();
+export function HoverInfoDisplay({ containerRef }: HoverInfoDisplayProps) {
+  const { hoveredLabel, hoveredPoint } = useScatterPlotHover();
   const cardRef = useRef<HTMLDivElement>(null);
+  const [mousePosition, setMousePosition] = useState<{ x: number; y: number } | null>(null);
+
+  // マウス座標はツールチップだけで使う。キャンバスや点カードへ再配信しない。
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const listeners = new AbortController();
+    const { signal } = listeners;
+    container.addEventListener(
+      'mousemove',
+      (event) => {
+        setMousePosition({ x: event.clientX, y: event.clientY });
+      },
+      { signal }
+    );
+    container.addEventListener('mouseleave', () => setMousePosition(null), { signal });
+    return () => listeners.abort();
+  }, [containerRef]);
 
   const content = useMemo(() => {
-    const label = state.hoveredLabel;
+    const label = hoveredLabel;
     if (label) {
       return {
         title: label.text,
@@ -27,7 +45,7 @@ export function HoverInfoDisplay({ mousePosition }: HoverInfoDisplayProps) {
       };
     }
 
-    const point = state.hoveredPoint;
+    const point = hoveredPoint;
     if (!point) return null;
     const headline = readText(point.headline_text);
     const publishedDate = point.publish_date == null ? null : formatPublishDate(point.publish_date);
@@ -39,11 +57,11 @@ export function HoverInfoDisplay({ mousePosition }: HoverInfoDisplayProps) {
       publishedDate,
       count: null,
     };
-  }, [state.hoveredLabel, state.hoveredPoint]);
+  }, [hoveredLabel, hoveredPoint]);
 
   useLayoutEffect(() => {
     const card = cardRef.current;
-    if (!card || !content) return;
+    if (!card || !content || !mousePosition) return;
     const { width, height } = card.getBoundingClientRect();
     const margin = 12;
     const gap = 16;
@@ -58,9 +76,9 @@ export function HoverInfoDisplay({ mousePosition }: HoverInfoDisplayProps) {
         : mousePosition.y - gap - height;
     card.style.left = `${Math.max(margin, Math.min(left, window.innerWidth - width - margin))}px`;
     card.style.top = `${Math.max(margin, Math.min(top, window.innerHeight - height - margin))}px`;
-  }, [content, mousePosition.x, mousePosition.y]);
+  }, [content, mousePosition]);
 
-  if (!content) return null;
+  if (!content || !mousePosition) return null;
 
   return (
     <div

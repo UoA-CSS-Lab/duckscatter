@@ -11,6 +11,7 @@ import type { DataLayer } from '../data/data-layer.js';
 import { getPointColor, getPointSize } from '../util/point.js';
 import { expandLabelBounds, LabelCollisionIndex } from './label-collision.js';
 import type { LabelBounds } from './label-collision.js';
+import { worldToScreen } from '../util/view-transform.js';
 
 /** 描画するラベルの既定の最大数（クラスタサイズ順 上位 N 件）。俯瞰時の描画負荷の上限。 */
 const DEFAULT_MAX_RENDERED_LABELS = 150;
@@ -66,6 +67,8 @@ export class LabelLayer {
   private canvas: HTMLCanvasElement;
   /** ラベル描画用の2Dキャンバス */
   private labelCanvas!: HTMLCanvasElement;
+  /** DOM リスナーの寿命をラベルキャンバスに揃える。 */
+  private readonly listeners = new AbortController();
   /** 2Dキャンバスの描画コンテキスト */
   private labelContext!: CanvasRenderingContext2D;
   /** 表示するラベルの配列 */
@@ -575,170 +578,145 @@ export class LabelLayer {
   private setupEventListeners(): void {
     const parent = this.labelCanvas.parentElement;
     if (!parent) return;
+    const { signal } = this.listeners;
+    const labelCanvas = this.labelCanvas;
 
-    parent.addEventListener('mousemove', (e: MouseEvent) => {
-      // ドラッグ中は移動先の点を次々にホバーしない。処理中の問い合わせも無効化して、
-      // 後から届く結果が輪郭やツールチップを表示し直すことを防ぐ。
-      if (e.buttons !== 0) {
-        if (
-          this.hoveredLabel !== null ||
-          this.hoveredPoint !== null ||
-          this.hoveredRowid !== null ||
-          this.hoverFetchQueued !== null
-        ) {
-          this.clearPointerHover();
-        }
-        return;
-      }
-      const rect = this.labelCanvas.getBoundingClientRect();
-      const scaleX = this.labelCanvas.width / rect.width;
-      const scaleY = this.labelCanvas.height / rect.height;
-      const x = (e.clientX - rect.left) * scaleX;
-      const y = (e.clientY - rect.top) * scaleY;
-
-      const labelAtPosition = this.getLabelAtPosition(x, y);
-
-      // 点の hit-test は spatial index だけで rowid を引く（DuckDB クエリは発行しない）。
-      let nearestRowid: number | null = null;
-      if (!labelAtPosition && this.dataLayer) {
-        const aspectRatio = this.labelCanvas.width / this.labelCanvas.height;
-        nearestRowid = this.dataLayer.findNearestPointId(
-          x,
-          y,
-          this.labelCanvas.width,
-          this.labelCanvas.height,
-          this.zoom,
-          this.panX,
-          this.panY,
-          aspectRatio,
-          10,
-          this.pointSizeScale
-        );
-      }
-
-      if (labelAtPosition) {
-        this.labelCanvas.style.pointerEvents = 'auto';
-        this.labelCanvas.style.cursor = 'pointer';
-      } else {
-        this.labelCanvas.style.pointerEvents = 'none';
-        this.labelCanvas.style.cursor = nearestRowid != null ? 'pointer' : 'default';
-      }
-
-      if (labelAtPosition !== this.hoveredLabel) {
-        this.hoveredLabel = labelAtPosition;
-        if (this.onLabelHover) {
-          this.onLabelHover(this.hoveredLabel);
-        }
-        this.render();
-      }
-
-      // hover 中の点が変わらなければ何もしない（同じ点での再クエリ・再 render を防ぐ）。
-      if (nearestRowid === this.hoveredRowid) {
-        return;
-      }
-
-      // ズーム中（直近 wheel から 60ms 以内）は新しい点の DuckDB 取得を控える（ズーム描画と
-      // 競合させない）。ただし点が変わった/外れたときの古い hover クリアは必ず行い、stale な
-      // アウトライン・ツールチップを残さない（クリアは DuckDB を伴わない）。hoveredRowid は確定
-      // させず null に戻し、ズーム解除後の次の mousemove でカーソル下の点を取得し直す。
-      if (performance.now() - this.lastWheelTime < 60) {
-        this.hoveredRowid = null;
-        this.hoverQuerySeq++;
-        this.hoverFetchQueued = null;
-        if (this.hoveredPoint !== null) {
-          this.hoveredPoint = null;
-          if (this.onPointHover) {
-            this.onPointHover(null);
-          }
-          this.render();
-        }
-        return;
-      }
-
-      this.hoveredRowid = nearestRowid;
-      // 進行中の hover クエリを無効化（古い結果が新しい hover を上書きしないように）。
-      this.hoverQuerySeq++;
-
-      if (nearestRowid == null) {
-        this.hoverFetchQueued = null;
-        if (this.hoveredPoint !== null) {
-          this.hoveredPoint = null;
-          if (this.onPointHover) {
-            this.onPointHover(null);
-          }
-          this.render();
-        }
-        return;
-      }
-
-      // latest-only: 既に findPointById 実行中なら、最新 rowid だけ控えて return する。密集域で
-      // mousemove ごとに rowid が変わっても DuckDB クエリをキューに溜めず、完了時に「最新の点」を
-      // 1つだけ取りに行く。これでホバー追従の遅延（クエリ詰まり）を防ぐ。
-      if (this.hoverFetchInFlight) {
-        this.hoverFetchQueued = nearestRowid;
-        return;
-      }
-      this.fetchHoveredPoint(nearestRowid);
-    });
-
-    this.labelCanvas.addEventListener('click', (e: MouseEvent) => {
-      const rect = this.labelCanvas.getBoundingClientRect();
-      const scaleX = this.labelCanvas.width / rect.width;
-      const scaleY = this.labelCanvas.height / rect.height;
-      const x = (e.clientX - rect.left) * scaleX;
-      const y = (e.clientY - rect.top) * scaleY;
-
-      const labelAtPosition = this.getLabelAtPosition(x, y);
-
-      if (labelAtPosition && this.onLabelClick) {
-        // クリックの MouseEvent を渡す（Ctrl/Meta 等の修飾キー判定を呼び出し側で行えるように）
-        this.onLabelClick(labelAtPosition, e);
-        e.stopPropagation();
-      }
-    });
-
-    this.labelCanvas.addEventListener(
-      'wheel',
-      (e: WheelEvent) => {
-        const newEvent = new WheelEvent('wheel', e);
-        this.canvas.dispatchEvent(newEvent);
-      },
-      { passive: false }
-    );
-
-    this.labelCanvas.addEventListener('mousedown', (e: MouseEvent) => {
-      const newEvent = new MouseEvent('mousedown', e);
-      this.canvas.dispatchEvent(newEvent);
-    });
-
-    this.labelCanvas.addEventListener('mousemove', (e: MouseEvent) => {
-      const newEvent = new MouseEvent('mousemove', e);
-      this.canvas.dispatchEvent(newEvent);
-    });
-
-    this.labelCanvas.addEventListener('mouseup', (e: MouseEvent) => {
-      const newEvent = new MouseEvent('mouseup', e);
-      this.canvas.dispatchEvent(newEvent);
-    });
-
-    this.labelCanvas.addEventListener('mouseleave', (e: MouseEvent) => {
-      const newEvent = new MouseEvent('mouseleave', e);
-      this.canvas.dispatchEvent(newEvent);
-    });
-
-    // ズーム（wheel）時刻を記録。wheel はバブリングするので canvas/labelCanvas どちらの上でも
-    // parent で拾える。hover ハンドラがこれを見てズーム中は hover 処理を抑制する。
+    parent.addEventListener('mousemove', (event) => this.handlePointerMove(event), { signal });
+    parent.addEventListener('mouseleave', () => this.clearPointerHover(), { signal });
+    // 元のイベントは親にも届くため、ラベル上と点の上の両方で時刻を記録できる。
     parent.addEventListener(
       'wheel',
       () => {
         this.lastWheelTime = performance.now();
       },
-      { passive: true }
+      {
+        signal,
+        passive: true,
+      }
     );
+    labelCanvas.addEventListener(
+      'click',
+      (event) => {
+        const { x, y } = this.getCanvasPosition(event);
+        const label = this.getLabelAtPosition(x, y);
+        if (label && this.onLabelClick) {
+          // 修飾キーを含む元のイベントを利用側へ渡す。
+          this.onLabelClick(label, event);
+          event.stopPropagation();
+        }
+      },
+      { signal }
+    );
+    labelCanvas.addEventListener(
+      'wheel',
+      (event) => {
+        this.canvas.dispatchEvent(new WheelEvent('wheel', event));
+      },
+      { signal, passive: false }
+    );
+    for (const type of ['mousedown', 'mousemove', 'mouseup', 'mouseleave'] as const) {
+      labelCanvas.addEventListener(
+        type,
+        (event) => {
+          this.canvas.dispatchEvent(new MouseEvent(type, event));
+        },
+        { signal }
+      );
+    }
+  }
 
-    parent.addEventListener('mouseleave', () => {
-      this.clearPointerHover();
-    });
+  /** DOM 座標をラベルキャンバスの物理ピクセルに揃える。 */
+  private getCanvasPosition(event: MouseEvent): { x: number; y: number } {
+    const rect = this.labelCanvas.getBoundingClientRect();
+    return {
+      x: (event.clientX - rect.left) * (this.labelCanvas.width / rect.width),
+      y: (event.clientY - rect.top) * (this.labelCanvas.height / rect.height),
+    };
+  }
+
+  private handlePointerMove(e: MouseEvent): void {
+    // ドラッグ中は移動先の点を次々にホバーしない。処理中の問い合わせも無効化して、
+    // 後から届く結果が輪郭やツールチップを表示し直すことを防ぐ。
+    if (e.buttons !== 0) {
+      if (
+        this.hoveredLabel !== null ||
+        this.hoveredPoint !== null ||
+        this.hoveredRowid !== null ||
+        this.hoverFetchQueued !== null
+      ) {
+        this.clearPointerHover();
+      }
+      return;
+    }
+    const { x, y } = this.getCanvasPosition(e);
+
+    const labelAtPosition = this.getLabelAtPosition(x, y);
+
+    // 点の hit-test は spatial index だけで rowid を引く（DuckDB クエリは発行しない）。
+    let nearestRowid: number | null = null;
+    if (!labelAtPosition && this.dataLayer) {
+      const aspectRatio = this.labelCanvas.width / this.labelCanvas.height;
+      nearestRowid = this.dataLayer.findNearestPointId(
+        x,
+        y,
+        this.labelCanvas.width,
+        this.labelCanvas.height,
+        this.zoom,
+        this.panX,
+        this.panY,
+        aspectRatio,
+        10,
+        this.pointSizeScale
+      );
+    }
+
+    if (labelAtPosition) {
+      this.labelCanvas.style.pointerEvents = 'auto';
+      this.labelCanvas.style.cursor = 'pointer';
+    } else {
+      this.labelCanvas.style.pointerEvents = 'none';
+      this.labelCanvas.style.cursor = nearestRowid != null ? 'pointer' : 'default';
+    }
+
+    if (labelAtPosition !== this.hoveredLabel) {
+      this.hoveredLabel = labelAtPosition;
+      if (this.onLabelHover) {
+        this.onLabelHover(this.hoveredLabel);
+      }
+      this.render();
+    }
+
+    // hover 中の点が変わらなければ何もしない（同じ点での再クエリ・再 render を防ぐ）。
+    if (nearestRowid === this.hoveredRowid) {
+      return;
+    }
+
+    // ズーム中は問い合わせを控え、停止後の mousemove で現在の点を取得し直す。
+    const nextRowid = performance.now() - this.lastWheelTime < 60 ? null : nearestRowid;
+    this.hoveredRowid = nextRowid;
+    // 進行中の hover クエリを無効化（古い結果が新しい hover を上書きしないように）。
+    this.hoverQuerySeq++;
+
+    if (nextRowid === null) {
+      this.hoverFetchQueued = null;
+      if (this.hoveredPoint !== null) {
+        this.hoveredPoint = null;
+        if (this.onPointHover) {
+          this.onPointHover(null);
+        }
+        this.render();
+      }
+      return;
+    }
+
+    // latest-only: 既に findPointById 実行中なら、最新 rowid だけ控えて return する。密集域で
+    // mousemove ごとに rowid が変わっても DuckDB クエリをキューに溜めず、完了時に「最新の点」を
+    // 1つだけ取りに行く。これでホバー追従の遅延（クエリ詰まり）を防ぐ。
+    if (this.hoverFetchInFlight) {
+      this.hoverFetchQueued = nextRowid;
+      return;
+    }
+    this.fetchHoveredPoint(nextRowid);
   }
 
   /** ポインター操作のホバー状態と、進行中・待機中の取得結果をまとめて解除する。 */
@@ -971,20 +949,25 @@ export class LabelLayer {
    * @returns スクリーン座標
    */
   private worldToScreenCoords(worldX: number, worldY: number): { x: number; y: number } {
-    const aspectRatio = this.labelCanvas.width / this.labelCanvas.height;
-    const clipX = worldX * (this.zoom / aspectRatio) + this.panX;
-    const clipY = worldY * this.zoom + this.panY;
-    const screenX = (clipX + 1) * 0.5 * this.labelCanvas.width;
-    const screenY = (1 - clipY) * 0.5 * this.labelCanvas.height;
-    return { x: screenX, y: screenY };
+    return worldToScreen(
+      worldX,
+      worldY,
+      this.labelCanvas.width,
+      this.labelCanvas.height,
+      this.zoom,
+      this.panX,
+      this.panY
+    );
   }
 
   /**
    * リソースを解放してレイヤーを破棄する
    */
   destroy(): void {
-    if (this.labelCanvas.parentElement) {
-      this.labelCanvas.parentElement.removeChild(this.labelCanvas);
-    }
+    this.listeners.abort();
+    // 破棄後に到着した問い合わせから描画やホバー通知が再開しないようにする。
+    this.hoverQuerySeq++;
+    this.hoverFetchQueued = null;
+    this.labelCanvas.remove();
   }
 }

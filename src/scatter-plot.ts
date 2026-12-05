@@ -24,6 +24,7 @@ import { LabelLayer } from './ui/index.js';
 import { EventEmitter } from './event-emitter.js';
 import { createError } from './errors.js';
 import { WebGPUInitializationError } from './renderer/gpu-errors.js';
+import { worldBounds } from './util/view-transform.js';
 
 /**
  * WebGPUを使用して散布図を描画するメインクラス
@@ -637,14 +638,8 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
     ) {
       return { points: [], limitExceeded: false, ready: false };
     }
-    const aspect = view.width / view.height;
     const points = this.dataLayer.findPointsInBounds(
-      {
-        minX: ((-1 - view.panX) * aspect) / view.zoom,
-        maxX: ((1 - view.panX) * aspect) / view.zoom,
-        minY: (-1 - view.panY) / view.zoom,
-        maxY: (1 - view.panY) / view.zoom,
-      },
+      worldBounds(view, view.width / view.height),
       limit + 1
     );
     const limitExceeded = points.length > limit;
@@ -764,12 +759,12 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
    * @returns ポイントが見つかりホバーされた場合はtrue、そうでない場合はfalse
    */
   async setPointHover(pointId: number): Promise<boolean> {
-    if (!this.dataLayer.isInitialized()) {
+    if (this.destroyed || !this.dataLayer.isInitialized()) {
       return false;
     }
 
     const pointData = await this.dataLayer.findPointById(pointId);
-    if (!pointData) {
+    if (this.destroyed || !pointData) {
       return false;
     }
 

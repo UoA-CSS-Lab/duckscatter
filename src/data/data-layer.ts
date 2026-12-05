@@ -14,6 +14,7 @@ import { SpatialPointIndex } from './spatial-index.js';
 import { PointPacker, type PointCoordinates } from './point-packing.js';
 import { createLodSizeDistribution, type LodSizeDistribution } from './lod.js';
 import { GPU_FILTER_COLUMN_COMPONENTS, MAX_GPU_FILTER_COLUMNS } from '../constants.js';
+import { screenToWorld } from '../util/view-transform.js';
 
 /**
  * DataLayerの設定オプション
@@ -62,8 +63,8 @@ export class DataLayer {
   private repository: ParquetReader | null = null;
   /** ポイントサイズのSQL式 */
   private sizeSql: string = '3';
-  /** ポイント色のSQL式（ARGB形式: a=0.3, r=0.3, g=0.3, b=0.8） */
-  private colorSql: string = '0x4D4D4DCC';
+  /** DuckDB が解釈できる 32 ビット整数式。ARGB のビット列は 0x4D4D4DCC。 */
+  private colorSql: string = '1296911820::INTEGER';
   /** フィルタリング用のWHERE条件 */
   private whereConditions: WhereCondition[] = [];
   /** GPUでフィルタリングするカラム名 */
@@ -246,11 +247,10 @@ export class DataLayer {
       const sizeSql = this.sizeSql;
       const sizeDistributionRevision = this.sizeDistributionRevision;
       let sizeDistributionCache = this.sizeDistributionCache;
-      const data = await this.repository!.query({
-        toString: () =>
-          `SELECT x, y, (${sizeSql}) AS __size__, (${this.colorSql}) AS __color__ ` +
-          `FROM parquet_data ORDER BY rowid`,
-      });
+      const data = await this.repository!.query(
+        `SELECT x, y, (${sizeSql}) AS __size__, (${this.colorSql}) AS __color__ ` +
+          `FROM parquet_data ORDER BY rowid`
+      );
       if (!data) {
         return {
           instanceData: new Float32Array(0),
@@ -261,12 +261,11 @@ export class DataLayer {
       if (!sizeDistributionCache || sizeDistributionCache.totalCount !== data.rowCount) {
         // 点ごとの順位は作らず、異なるサイズの件数だけを集計する。
         // 分布は描画と同じ全点集合に対するもので、SQL・GPU フィルターでは変更しない。
-        const distributionData = await this.repository!.query({
-          toString: () =>
-            `WITH __sizes AS (SELECT (${sizeSql}) AS __size__ FROM parquet_data) ` +
+        const distributionData = await this.repository!.query(
+          `WITH __sizes AS (SELECT (${sizeSql}) AS __size__ FROM parquet_data) ` +
             `SELECT __size__, COUNT(*) AS __count__ FROM __sizes ` +
-            `GROUP BY __size__ ORDER BY __size__ DESC`,
-        });
+            `GROUP BY __size__ ORDER BY __size__ DESC`
+        );
         sizeDistributionCache = {
           totalCount: data.rowCount,
           distribution: createLodSizeDistribution(distributionData, data.rowCount),
@@ -334,13 +333,10 @@ export class DataLayer {
         .map((col, i) => `CAST(${col} AS DOUBLE) AS __filter_col_${i}__`)
         .join(', ');
 
-      const data = await this.repository!.query({
-        // ORDER BY rowid: GPU filter column buffer の行順を loadAllPoints/loadVisibilityFlags
-        //（いずれも ORDER BY rowid）と揃える。これが無いと per-point の filter 値が point
-        // buffer と別順序になり、GPU range フィルタや fade（filterColumns[pointIdx] 参照）が
-        // 誤った行の値を読む潜在バグになる。
-        toString: () => `SELECT ${columnSelects} FROM parquet_data ORDER BY rowid`,
-      });
+      // 描画バッファと同じ rowid 順に並べ、点 ID でフィルター値を参照できるようにする。
+      const data = await this.repository!.query(
+        `SELECT ${columnSelects} FROM parquet_data ORDER BY rowid`
+      );
       if (!data || data.rowCount === 0) {
         return null;
       }
@@ -413,16 +409,15 @@ export class DataLayer {
 
       // 一致する行だけを 32 点単位で集約する。欠けたワードも 0 で埋め、GPU と同じ順番で返す。
       const wordCount = Math.ceil(totalCount / 32);
-      const data = await this.repository!.query({
-        toString: () =>
-          `WITH __matching_words AS (` +
+      const data = await this.repository!.query(
+        `WITH __matching_words AS (` +
           `SELECT rowid // 32 AS __word_index__, ` +
           `bit_or(1::UINTEGER << ((rowid % 32)::UINTEGER)) AS __flags__ ` +
           `FROM parquet_data ${whereClause} GROUP BY rowid // 32) ` +
           `SELECT COALESCE(__matching_words.__flags__, 0::UINTEGER) AS __flags__ ` +
           `FROM range(${wordCount}) AS __words(__word_index__) ` +
-          `LEFT JOIN __matching_words USING (__word_index__) ORDER BY __words.__word_index__`,
-      });
+          `LEFT JOIN __matching_words USING (__word_index__) ORDER BY __words.__word_index__`
+      );
       if (!data) {
         return null;
       }
@@ -455,7 +450,7 @@ export class DataLayer {
    * @returns クエリ結果のParquetData
    */
   async executeQuery(query: string | { toString: () => string }): Promise<ParquetData | undefined> {
-    return this.repository!.query(typeof query === 'string' ? { toString: () => query } : query);
+    return this.repository!.query(query);
   }
 
   /**
@@ -587,11 +582,12 @@ export class DataLayer {
       return null;
     }
 
-    const clipX = (screenX / canvasWidth) * 2 - 1;
-    const clipY = -((screenY / canvasHeight) * 2 - 1);
-
-    const worldX = ((clipX - panX) * aspectRatio) / zoom;
-    const worldY = (clipY - panY) / zoom;
+    const { x: worldX, y: worldY } = screenToWorld(
+      screenX,
+      screenY,
+      { width: canvasWidth, height: canvasHeight, zoom, panX, panY },
+      aspectRatio
+    );
 
     const pixelToWorld = (2 * aspectRatio) / (canvasWidth * zoom);
     const minimumRadius = thresholdPixels * pixelToWorld;
@@ -673,11 +669,10 @@ export class DataLayer {
     }
     if (ids.length === 0) return [];
     if (!this.repository) throw new Error('Point data has not been initialized.');
-    const data = await this.repository.query({
-      toString: () =>
-        `SELECT *, (${this.sizeSql}) AS __size__, (${this.colorSql}) AS __color__, rowid AS __point_id__
-         FROM parquet_data WHERE rowid IN (${ids.join(',')})`,
-    });
+    const data = await this.repository.query(
+      `SELECT *, (${this.sizeSql}) AS __size__, (${this.colorSql}) AS __color__, rowid AS __point_id__
+         FROM parquet_data WHERE rowid IN (${ids.join(',')})`
+    );
     const rows: PointAttributes[] = [];
     for (let i = 0; i < data.rowCount; i++) {
       const row: PointAttributes = {

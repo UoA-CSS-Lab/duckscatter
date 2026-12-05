@@ -1,11 +1,12 @@
 import { useState, useMemo } from 'react';
 import type { Label } from '@uoa-css-lab/duckscatter';
-import { useScatterPlot } from '../context/ScatterPlotContext';
+import { useScatterPlot, useScatterPlotHover } from '../context/ScatterPlotContext';
 
 const PAGE_SIZE = 20;
 
 export function LabelList() {
   const { state, setLabelHover } = useScatterPlot();
+  const { hoveredLabel } = useScatterPlotHover();
   const [page, setPage] = useState(0);
 
   // ラベルの差し替えを反映し、件数の降順で一覧を作る。
@@ -37,7 +38,7 @@ export function LabelList() {
 
   // 現在ホバーしているラベルを強調する。
   const isHovered = (label: Label) => {
-    return state.hoveredLabel?.text === label.text;
+    return hoveredLabel?.text === label.text;
   };
 
   if (!state.isInitialized) {

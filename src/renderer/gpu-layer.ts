@@ -29,12 +29,20 @@ import { AdaptiveLodController, LodViewMotion } from './adaptive-lod.js';
 import { GpuFrameTimer, type GpuFrameSample } from './gpu-frame-timer.js';
 import { getLodSizeCutoff, type LodSizeDistribution } from '../data/lod.js';
 
-/** render uniform buffer サイズ（selection style + 受動クランプフィールドを含む, byte） */
-const RENDER_UNIFORM_SIZE = 192;
+import {
+  BRUSH_UNIFORM_SIZE,
+  FILTER_UNIFORM_SIZE,
+  RENDER_UNIFORM_SIZE,
+  encodeBrushUniforms,
+  encodeFilterUniforms,
+  encodeRenderPassUniforms,
+  encodeRenderUniforms,
+  packFilterRanges,
+  type RenderFilterCondition,
+} from './point-uniforms.js';
+
 /** composite uniform buffer サイズ（maxAlpha, byte） */
 const COMPOSITE_UNIFORM_SIZE = 16;
-/** brush compute uniform buffer サイズ（byte） */
-const BRUSH_UNIFORM_SIZE = 80;
 /** count compute uniform buffer サイズ（byte） */
 const COUNT_UNIFORM_SIZE = 16;
 /** 校正が不安定な環境でも、操作後の自動再描画を有限回で止める。 */
@@ -189,12 +197,7 @@ export class GpuLayer {
   private recededColor: [number, number, number] | null = null;
 
   /** GPUフィルター条件（range + optional soft-edge fade） */
-  private gpuFilterConditions: {
-    columnIndex: number;
-    min: number;
-    max: number;
-    fade?: { width: number; edges: 'both' | 'min' | 'max' };
-  }[] = [];
+  private gpuFilterConditions: RenderFilterCondition[] = [];
   /** WHERE条件フィルタが有効かどうか */
   private whereFilterEnabled: boolean = false;
 
@@ -551,7 +554,7 @@ export class GpuLayer {
     });
 
     this.computeUniformBuffer = this.context.device.createBuffer({
-      size: 80,
+      size: FILTER_UNIFORM_SIZE,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
 
@@ -909,81 +912,28 @@ export class GpuLayer {
 
     this.filterResultValid = false;
 
-    const viewMatrix = this.createViewMatrix();
-
-    // GPUフィルタ条件から、フィルタ範囲（compute/render 共用）と
-    // per-column soft-edge フェード（render 専用）をまとめて構築する。
-    let activeFilterMask = 0;
-    const filterRangeMin = [-Infinity, -Infinity, -Infinity, -Infinity];
-    const filterRangeMax = [Infinity, Infinity, Infinity, Infinity];
-    const fadeWidth = [0, 0, 0, 0];
-    // 2bit/列: bit(2c)=min端をフェード, bit(2c+1)=max端をフェード
-    let fadeEdgeFlags = 0;
-    for (const condition of this.gpuFilterConditions) {
-      const c = condition.columnIndex;
-      if (c >= 0 && c < 4) {
-        activeFilterMask |= 1 << c;
-        filterRangeMin[c] = condition.min;
-        filterRangeMax[c] = condition.max;
-        if (condition.fade && condition.fade.width > 0) {
-          fadeWidth[c] = condition.fade.width;
-          const edges = condition.fade.edges;
-          if (edges !== 'max') fadeEdgeFlags |= 1 << (2 * c); // min端
-          if (edges !== 'min') fadeEdgeFlags |= 1 << (2 * c + 1); // max端
-        }
-      }
-    }
-
-    // render uniform: f32 と u32 が混在するため ArrayBuffer に2つのビューを張る
-    const renderUniformData = new ArrayBuffer(RENDER_UNIFORM_SIZE);
-    const renderFloatView = new Float32Array(renderUniformData);
-    const renderUint32View = new Uint32Array(renderUniformData);
-    renderFloatView.set(viewMatrix, 0);
-    // Vertex Shaderで pow(zoom, 0.3) を計算するコストを避けるため、CPUで事前に計算して渡す
-    renderFloatView[16] = Math.pow(this.zoom, 0.3);
-    renderFloatView[17] = this.canvas.width;
-    renderFloatView[18] = this.canvas.height;
-    renderFloatView[19] = this.pointAlpha;
-    renderFloatView[20] = this.pointSizeScale;
-    // grayedMode: 0.0 (通常ポイント用)
-    renderFloatView[21] = 0.0;
-    // per-column soft-edge フェード（gpuWhereConditions.fade）
-    renderUint32View[22] = fadeEdgeFlags >>> 0;
-    // [23] = padding(u32)
-    renderFloatView[24] = filterRangeMin[0]; // filterRangeMin: vec4 @ byte 96
-    renderFloatView[25] = filterRangeMin[1];
-    renderFloatView[26] = filterRangeMin[2];
-    renderFloatView[27] = filterRangeMin[3];
-    renderFloatView[28] = filterRangeMax[0]; // filterRangeMax: vec4 @ byte 112
-    renderFloatView[29] = filterRangeMax[1];
-    renderFloatView[30] = filterRangeMax[2];
-    renderFloatView[31] = filterRangeMax[3];
-    renderFloatView[32] = fadeWidth[0]; // fadeWidth: vec4 @ byte 128
-    renderFloatView[33] = fadeWidth[1];
-    renderFloatView[34] = fadeWidth[2];
-    renderFloatView[35] = fadeWidth[3];
-    // selection style: selectionColor vec4 @ byte 144, unselectedAlpha @160, selectedSizeScale @164
-    renderFloatView[36] = this.selectionStyle.selectedColor.r;
-    renderFloatView[37] = this.selectionStyle.selectedColor.g;
-    renderFloatView[38] = this.selectionStyle.selectedColor.b;
-    renderFloatView[39] = this.selectionStyle.selectedColor.a;
-    renderFloatView[40] = this.selectionStyle.unselectedAlpha;
-    renderFloatView[41] = this.selectionStyle.selectedSizeScale;
-    renderFloatView[42] = this.selectionStyle.highlightSelected ? 1.0 : 0.0; // selectionHighlight @168
-    renderFloatView[43] = this.forceSelectionActive ? 1.0 : 0.0; // forceSelectionActive @172
-    // 受動クランプ: main は renderMode=2(焦点のみ) / 無効時は 0(全描画)。受動予約色（gray）も渡す。
-    renderUint32View[44] = this.recededClampEnabled ? 2 : 0; // renderMode @176
-    const rc = this.recededColor;
-    renderFloatView[45] = rc ? rc[0] / 255.0 : -1.0; // recededR @180（負=色ベース判定なし）
-    renderFloatView[46] = rc ? rc[1] / 255.0 : -1.0; // recededG @184
-    renderFloatView[47] = rc ? rc[2] / 255.0 : -1.0; // recededB @188
-    this.context.device.queue.writeBuffer(this.renderUniformBuffer, 0, renderUniformData);
-
-    // 受動層描画用ユニフォーム（renderMode = 1 = 受動のみ）。main と同内容で renderMode だけ差し替え。
+    const filters = packFilterRanges(this.gpuFilterConditions);
+    const renderUniformData = encodeRenderUniforms({
+      viewMatrix: this.createViewMatrix(),
+      zoomScale: Math.pow(this.zoom, 0.3),
+      width: this.canvas.width,
+      height: this.canvas.height,
+      pointAlpha: this.pointAlpha,
+      pointSizeScale: this.pointSizeScale,
+      filters,
+      selection: this.selectionStyle,
+      forceSelectionActive: this.forceSelectionActive,
+      clampReceded: this.recededClampEnabled,
+      recededColor: this.recededColor,
+    });
+    const queue = this.context.device.queue;
+    queue.writeBuffer(this.renderUniformBuffer, 0, renderUniformData);
     if (this.recededRenderUniformBuffer) {
-      const recededData = renderUniformData.slice(0);
-      new Uint32Array(recededData)[44] = 1; // renderMode = 受動のみ
-      this.context.device.queue.writeBuffer(this.recededRenderUniformBuffer, 0, recededData);
+      queue.writeBuffer(
+        this.recededRenderUniformBuffer,
+        0,
+        encodeRenderPassUniforms(renderUniformData, 'receded')
+      );
     }
 
     // composite uniform（受動層の累積 alpha 上限）
@@ -995,78 +945,40 @@ export class GpuLayer {
       );
     }
 
-    // フィルター済みポイント用ユニフォーム（grayedMode = 1.0、renderMode = 0 = discard しない）
     if (this.filteredRenderUniformBuffer) {
-      const filteredRenderUniformData = renderUniformData.slice(0);
-      new Float32Array(filteredRenderUniformData)[21] = 1.0; // grayedMode = 1.0
-      new Uint32Array(filteredRenderUniformData)[44] = 0; // renderMode = 全（discard なし）
-      // grayed パスはフィルタ範囲 [min,max] の外側の点を描画するため、フェードを
-      // 適用すると computeFadeAlpha が 0 になり点が消えてしまう（gray 表示にならない）。
-      // fadeEdgeFlags を 0 にしてフェードを無効化し、常に gray で表示する。
-      new Uint32Array(filteredRenderUniformData)[22] = 0;
-      this.context.device.queue.writeBuffer(
+      queue.writeBuffer(
         this.filteredRenderUniformBuffer,
         0,
-        filteredRenderUniformData
+        encodeRenderPassUniforms(renderUniformData, 'filtered')
       );
     }
 
-    // 逆変換を行ってワールド空間での境界を計算し、シェーダー内での行列演算を削除する
-    const aspectRatio = this.canvas.width / this.canvas.height;
-    const clipMinX = -1 - VIEWPORT_MARGIN;
-    const clipMinY = -1 - VIEWPORT_MARGIN;
-    const clipMaxX = 1 + VIEWPORT_MARGIN;
-    const clipMaxY = 1 + VIEWPORT_MARGIN;
-
-    const scaleX = this.zoom / aspectRatio;
-    const scaleY = this.zoom;
-
-    const worldMinX = (clipMinX - this.panX) / scaleX;
-    const worldMaxX = (clipMaxX - this.panX) / scaleX;
-    const worldMinY = (clipMinY - this.panY) / scaleY;
-    const worldMaxY = (clipMaxY - this.panY) / scaleY;
-
-    const computeUniformData = new ArrayBuffer(80);
-    const computeFloatView = new Float32Array(computeUniformData);
-    const computeUint32View = new Uint32Array(computeUniformData);
-
-    computeFloatView[0] = worldMinX;
-    computeFloatView[1] = worldMinY;
-    computeFloatView[2] = worldMaxX;
-    computeFloatView[3] = worldMaxY;
+    // GPU の境界値はビュー行列と同じ倍率から求める。
+    const scaleX = this.zoom / (this.canvas.width / this.canvas.height);
+    const bounds = {
+      minX: (-1 - VIEWPORT_MARGIN - this.panX) / scaleX,
+      maxX: (1 + VIEWPORT_MARGIN - this.panX) / scaleX,
+      minY: (-1 - VIEWPORT_MARGIN - this.panY) / this.zoom,
+      maxY: (1 + VIEWPORT_MARGIN - this.panY) / this.zoom,
+    };
     const lodThreshold = this.calculateLodThreshold();
-    computeUint32View[4] = lodThreshold;
-    computeUint32View[5] = this.totalPointCount;
-
-    // activeFilterMask / filterRangeMin / filterRangeMax は上で構築済み
-    computeUint32View[6] = activeFilterMask;
-    computeUint32View[7] = this.whereFilterEnabled ? 1 : 0;
-
-    computeFloatView[8] = filterRangeMin[0];
-    computeFloatView[9] = filterRangeMin[1];
-    computeFloatView[10] = filterRangeMin[2];
-    computeFloatView[11] = filterRangeMin[3];
-
-    computeFloatView[12] = filterRangeMax[0];
-    computeFloatView[13] = filterRangeMax[1];
-    computeFloatView[14] = filterRangeMax[2];
-    computeFloatView[15] = filterRangeMax[3];
-
-    // filteredDisplayMode: 0=hidden, 1=grayed
-    computeUint32View[16] = this.filteredPointDisplayMode === 'grayed' ? 1 : 0;
-    // 俯瞰ではサイズ境界を使う。均一サイズ・分布なし・ズームインでは従来のハッシュ間引き。
-    // 境界と同サイズの点に限って、残りの予算に応じたハッシュ閾値を適用する。
+    // 俯瞰ではサイズ境界を使い、同サイズの点だけをハッシュで間引く。
     const cutoff = getLodSizeCutoff(
       this.lodSizeDistribution,
       this.totalPointCount,
       lodThreshold,
       this.zoom
     );
-    computeUint32View[17] = cutoff ? 1 : 0;
-    computeFloatView[18] = cutoff?.size ?? 0;
-    computeUint32View[19] = cutoff?.tieHashThreshold ?? 0;
-
-    this.context.device.queue.writeBuffer(this.computeUniformBuffer, 0, computeUniformData);
+    const computeUniformData = encodeFilterUniforms({
+      bounds,
+      lodThreshold,
+      totalCount: this.totalPointCount,
+      filters,
+      whereFilterEnabled: this.whereFilterEnabled,
+      filteredDisplayMode: this.filteredPointDisplayMode,
+      cutoff,
+    });
+    queue.writeBuffer(this.computeUniformBuffer, 0, computeUniformData);
   }
 
   /**
@@ -1616,14 +1528,7 @@ export class GpuLayer {
    * GPUフィルター条件を設定する
    * @param conditions フィルター条件の配列
    */
-  setGpuFilterConditions(
-    conditions: {
-      columnIndex: number;
-      min: number;
-      max: number;
-      fade?: { width: number; edges: 'both' | 'min' | 'max' };
-    }[]
-  ): void {
+  setGpuFilterConditions(conditions: RenderFilterCondition[]): void {
     this.invalidateTiming();
     this.gpuFilterConditions = conditions;
     this.filterResultValid = false;
@@ -1789,41 +1694,14 @@ export class GpuLayer {
 
     const mode = options?.mode ?? 'replace';
     const target = options?.target ?? 'filtered-data';
-    const { minX, maxX, minY, maxY } = this.normalizeBrushBounds(bounds);
-
-    // filterRange / activeFilterMask は updateUniforms と同じ規約で構築する。
-    let activeFilterMask = 0;
-    const filterRangeMin = [-Infinity, -Infinity, -Infinity, -Infinity];
-    const filterRangeMax = [Infinity, Infinity, Infinity, Infinity];
-    for (const condition of this.gpuFilterConditions) {
-      const c = condition.columnIndex;
-      if (c >= 0 && c < 4) {
-        activeFilterMask |= 1 << c;
-        filterRangeMin[c] = condition.min;
-        filterRangeMax[c] = condition.max;
-      }
-    }
-
-    const brushData = new ArrayBuffer(BRUSH_UNIFORM_SIZE);
-    const f = new Float32Array(brushData);
-    const u = new Uint32Array(brushData);
-    f[0] = minX; // brushMin.x
-    f[1] = minY; // brushMin.y
-    f[2] = maxX; // brushMax.x
-    f[3] = maxY; // brushMax.y
-    f[4] = filterRangeMin[0]; // filterRangeMin: vec4 @ byte 16
-    f[5] = filterRangeMin[1];
-    f[6] = filterRangeMin[2];
-    f[7] = filterRangeMin[3];
-    f[8] = filterRangeMax[0]; // filterRangeMax: vec4 @ byte 32
-    f[9] = filterRangeMax[1];
-    f[10] = filterRangeMax[2];
-    f[11] = filterRangeMax[3];
-    u[12] = this.totalPointCount; // totalPoints @48
-    u[13] = BRUSH_MODE_CODE[mode]; // mode @52
-    u[14] = target === 'filtered-data' ? 1 : 0; // applyFilter @56
-    u[15] = activeFilterMask; // @60
-    u[16] = this.whereFilterEnabled ? 1 : 0; // whereFilterEnabled @64
+    const brushData = encodeBrushUniforms({
+      bounds: this.normalizeBrushBounds(bounds),
+      filters: packFilterRanges(this.gpuFilterConditions),
+      totalCount: this.totalPointCount,
+      mode: BRUSH_MODE_CODE[mode],
+      applyFilter: target === 'filtered-data',
+      whereFilterEnabled: this.whereFilterEnabled,
+    });
     this.context.device.queue.writeBuffer(this.brushUniformBuffer, 0, brushData);
 
     this.dispatchBrushAndCount();
