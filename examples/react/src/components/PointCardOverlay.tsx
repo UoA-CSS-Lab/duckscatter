@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useScatterPlot } from '../context/ScatterPlotContext';
 import { PointCardStore } from '../utils/pointCardStore';
 import {
@@ -8,12 +8,8 @@ import {
   type PointCardPlacement,
 } from '../utils/pointCardLayout';
 
-interface PointCardOverlayProps {
-  onVisiblePointIdsChange: (ids: readonly number[]) => void;
-}
-
 /** 点の候補取得をライブラリに任せ、HTML と CSS ピクセルでの配置を example が担当する。 */
-export function PointCardOverlay({ onVisiblePointIdsChange }: PointCardOverlayProps) {
+export function PointCardOverlay() {
   const { plot, state } = useScatterPlot();
   const store = useMemo(() => new PointCardStore(plot), [plot]);
   useLayoutEffect(() => {
@@ -22,7 +18,6 @@ export function PointCardOverlay({ onVisiblePointIdsChange }: PointCardOverlayPr
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const rootRef = useRef<HTMLDivElement>(null);
   const cardRefs = useRef(new Map<number, HTMLElement>());
-  const previousVisibleIds = useRef<readonly number[]>([]);
   const [size, setSize] = useState<CardSize>({ width: 0, height: 0 });
   const [placements, setPlacements] = useState<PointCardPlacement[]>([]);
 
@@ -77,20 +72,6 @@ export function PointCardOverlay({ onVisiblePointIdsChange }: PointCardOverlayPr
       return { point, placement, anchor, visible };
     });
   }, [snapshot.points, snapshot.view, placements, size]);
-
-  useLayoutEffect(() => {
-    const ids = cards
-      .filter((card) => card.visible)
-      .map((card) => card.point.id)
-      .sort((a, b) => a - b);
-    const previous = previousVisibleIds.current;
-    if (ids.length !== previous.length || ids.some((id, index) => id !== previous[index])) {
-      previousVisibleIds.current = ids;
-      onVisiblePointIdsChange(ids);
-    }
-  }, [cards, onVisiblePointIdsChange]);
-
-  useEffect(() => () => onVisiblePointIdsChange([]), [onVisiblePointIdsChange]);
 
   return (
     <div ref={rootRef} className="pointer-events-none absolute inset-0 z-10 overflow-hidden">
