@@ -2,10 +2,10 @@
 status: accepted
 ---
 
-# 座標計算済みの固定データを探索対象とする
+# Explore fixed data with precomputed coordinates
 
-duckscatter は特定のアプリに依存しない、座標計算済みの点群をブラウザ内で探索するライブラリとする。座標計算、クラスタリング、ラベル生成は利用側の責務とし、初期化前の準備を終えた時点で行集合と座標を固定する。前処理や行の追加・削除まで取り込む方式に比べ、点の対応関係と表示・選択の責務を明確にできることを優先する。
+DuckScatter explores points with precomputed coordinates in the browser. The application computes coordinates and prepares any clusters or labels. After setup, the rows and coordinates are fixed. Drawing and selection can then use the same point IDs throughout the plot's lifetime.
 
-初期化時の派生列・座標の準備、表示中のパン・ズーム、フィルター、色・サイズの変更は扱うが、行集合や座標の差し替えでは散布図を作り直す。対象規模は数十万〜数百万点を想定し、性能の対応範囲は実測で確認する。
+Derive columns or coordinates during setup. Pan, zoom, filter, and change point appearance on the loaded plot. If the rows or coordinates change, create a new plot. Measure performance on the intended workloads, from hundreds of thousands to millions of points.
 
-点 ID はその散布図に読み込んだ行を識別する内部 ID とし、`rowid` とバッファ添字の対応を維持する。業務 ID や再読込をまたぐ永続 ID の管理は利用側に置く。
+A point ID identifies a row in one loaded plot. The internal `rowid` stays aligned with the buffer index. Applications manage domain IDs and IDs that persist across reloads.

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { useScatterPlot } from '../context/ScatterPlotContext';
 import type { FrameStats, ScatterPlot } from '@uoa-css-lab/duckscatter';
 import { readDuckdbMemory } from '../utils/memoryUsage';
@@ -8,7 +8,38 @@ function Row({ k, v }: { k: string; v: string }) {
   return (
     <div className="flex justify-between gap-4">
       <span className="text-gray-400">{k}</span>
-      <span className="font-mono tabular-nums text-gray-100">{v}</span>
+      <span className="min-w-0 text-right font-mono break-words tabular-nums text-gray-100">
+        {v}
+      </span>
+    </div>
+  );
+}
+
+export function PerfOverlay() {
+  const [isOpen, setIsOpen] = useState(true);
+  const panelId = useId();
+
+  return (
+    <div className="pointer-events-none absolute bottom-3 left-3 z-50 flex w-64 max-w-[calc(100%_-_1.5rem)] select-none flex-col-reverse rounded-lg bg-black/80 text-xs text-gray-100 shadow-lg">
+      <button
+        type="button"
+        aria-expanded={isOpen}
+        aria-controls={panelId}
+        onClick={() => setIsOpen((open) => !open)}
+        className={`pointer-events-auto flex cursor-pointer items-center justify-between gap-3 px-3 py-1.5 font-semibold text-emerald-400 hover:bg-white/10 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-emerald-400 ${
+          isOpen ? 'rounded-b-lg border-t border-white/10' : 'rounded-lg'
+        }`}
+      >
+        perf
+        <span
+          aria-hidden="true"
+          className={`size-1.5 border-r border-b border-current ${isOpen ? 'rotate-45' : '-rotate-[135deg]'}`}
+        />
+      </button>
+      <div id={panelId} hidden={!isOpen}>
+        {/* 閉じたときは計測コンポーネントを外し、ポーリングも止める。 */}
+        {isOpen && <PerfReadings />}
+      </div>
     </div>
   );
 }
@@ -17,7 +48,7 @@ function Row({ k, v }: { k: string; v: string }) {
  * フレーム計測とメモリの表示。GPU の確保量はフレーム統計と一緒に 250ms ごとに取得する。
  * DuckDB は別の低頻度ポーリングにし、描画のたびに診断用 SQL が走らないようにする。
  */
-export function PerfOverlay() {
+function PerfReadings() {
   const { plot, state } = useScatterPlot();
   const [frameReading, setFrameReading] = useState<{
     plot: ScatterPlot;
@@ -27,8 +58,6 @@ export function PerfOverlay() {
     plot: ScatterPlot;
     bytes: number | null;
   } | null>(null);
-  const enabledRef = useRef(false);
-
   useEffect(() => {
     if (!plot || !state.isInitialized) return;
     // 旧 duckscatter（計測 API なし）では何もしない
@@ -39,14 +68,10 @@ export function PerfOverlay() {
       return;
     }
     plot.setInstrumentation(true);
-    enabledRef.current = true;
     const id = setInterval(() => setFrameReading({ plot, stats: plot.getFrameStats() }), 250);
     return () => {
       clearInterval(id);
-      if (enabledRef.current) {
-        plot.setInstrumentation(false);
-        enabledRef.current = false;
-      }
+      plot.setInstrumentation(false);
     };
   }, [plot, state.isInitialized]);
 
@@ -96,9 +121,8 @@ export function PerfOverlay() {
       : '未取得';
 
   return (
-    <div className="pointer-events-none absolute bottom-3 left-3 z-50 select-none rounded-lg bg-black/80 px-3 py-2 text-xs text-gray-100 shadow-lg">
-      <div className="mb-1 font-semibold text-emerald-400">perf</div>
-      <Row k="fps*" v={String(stats.fps)} />
+    <div className="px-3 py-2">
+      <Row k="render fps" v={String(stats.fps)} />
       <Row k="compute" v={stats.computeRan ? 'ran' : 'idle'} />
       <Row k="processed" v={stats.processedCount.toLocaleString()} />
       <Row
@@ -135,13 +159,6 @@ export function PerfOverlay() {
       <Row k="gpu idle" v={`${stats.gpuIdleMs.toFixed(2)} ms`} />
       <Row k="Δ compute" v={`${deltaCompute.toFixed(2)} ms`} />
       <Row k="zoom" v={stats.zoom.toFixed(2)} />
-      <div className="mt-1 text-[10px] text-gray-500">
-        *fps = render 呼び出し/秒（表示 fps ではない）。processed/drawn は直近 compute
-        フレーム（sticky）
-      </div>
-      <div className="mt-1 text-[10px] text-gray-500">
-        メモリは管理対象分。WASM 全体・ブラウザや GPU ドライバ内部の領域は含みません。
-      </div>
     </div>
   );
 }

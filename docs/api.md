@@ -1,0 +1,148 @@
+# DuckScatter API reference
+
+The examples use `plot`, an initialized `ScatterPlot`. [Set up a plot](getting-started.md)
+
+| Goal | API |
+| --- | --- |
+| Change the view or point appearance | [View and appearance](#view-and-appearance) |
+| Search rows or adjust a numeric range | [SQL and GPU filters](#sql-and-gpu-filters) |
+| Select points or read the selection count | [Select points](#select-points) |
+| Set hover targets or place HTML cards | [Hover, labels, and point cards](#hover-labels-and-point-cards) |
+| Inspect drawn point counts, update timing, or errors | [Diagnose rendering and updates](#diagnose-rendering-and-updates) |
+
+## View and appearance
+
+Pass a `canvas`, one Parquet source (`dataUrl` or `dataFile`), and a `data` object to the constructor. Configure drawing, labels, and callbacks with the optional `gpu`, `labels`, and `interaction` objects. [Public options in TypeScript](../src/types.ts)
+
+| Operation | Methods |
+| --- | --- |
+| Draw and resize | `render()`, `resize(width, height)` |
+| Zoom | `setZoom(zoom)`, `getZoom()`, `zoomIn()`, `zoomOut()`, `zoomToPoint(zoom, screenX, screenY)` |
+| Move or reset the view | `setPan(x, y)`, `getPan()`, `pan(dx, dy)`, `resetView()` |
+| Change point opacity or scale | `setPointAlpha(alpha)`, `getPointAlpha()`, `setPointSizeScale(scale)`, `getPointSizeScale()` |
+| Change options or release resources | `await plot.update(options)`, `await plot.destroy()` |
+
+| Option | Meaning and default |
+| --- | --- |
+| `data.sizeSql` | SQL expression for each point's size. Defaults to `3`. |
+| `data.colorSql` | SQL expression returning a 32-bit ARGB integer. Defaults to `1296911820::INTEGER`. |
+| `gpu.backgroundColor` | RGBA components from 0 to 1. Defaults to transparent black. |
+| `gpu.pointAlpha`, `gpu.pointSizeScale` | Global opacity from 0 to 1 and global size multiplier. Both default to 1. |
+| `gpu.targetRenderTimeMs` | Target GPU processing time for filtering and drawing points. Defaults to `1000 / 60` ms. |
+| `gpu.selection` | Selection colors and size scaling. See [Select points](#select-points). |
+
+## SQL and GPU filters
+
+DuckDB combines the predicates in `data.whereConditions` with `AND`. Use a `numeric` condition with `>=`, `>`, `<=`, or `<`, or a `string` condition with `contains`, `equals`, `startsWith`, or `endsWith`. A `raw` condition takes a SQL predicate in `sql`.
+
+For a slider, register its numeric column in `data.gpuFilterColumns` once. As the slider moves, update `data.gpuWhereConditions`. The column values stay on the GPU. DuckScatter uses the first four columns and emits `CONFIG_WARNING` for extras. Register an `error` listener before initialization to catch warnings about constructor options.
+
+For a date slider, store offsets from a fixed date, such as days since January 1, 2000. Express `min` and `max` in the same unit and relative to the same date. [Timestamp precision](data-contract.md#sql-and-gpu-responsibilities)
+
+Search the bundled headlines for `gold`, then filter the matching points by `x`.
+
+```typescript
+await plot.update({
+  data: {
+    whereConditions: [
+      { type: 'string', column: 'headline_text', operator: 'contains', value: 'gold' },
+    ],
+    gpuFilterColumns: ['x'],
+  },
+});
+
+await plot.update({
+  data: {
+    gpuWhereConditions: [
+      { column: 'x', min: -1, max: 1, fade: { width: 0.15, edges: 'both' } },
+    ],
+  },
+});
+```
+
+Omit `min` or `max` to leave that side open. `fade.width` sets how far the fade extends from a finite bound into the matching range, in the column's units. Choose `edges: 'min'`, `'max'`, or `'both'` (the default). A width of zero or less disables fading.
+
+Pass an empty array to clear `whereConditions` or `gpuWhereConditions`. DuckScatter hides nonmatching points by default. Call `setFilteredPointDisplayMode('grayed')` to draw nonmatching points in gray when they pass the viewport and level-of-detail (LOD) checks. Read the mode with `getFilteredPointDisplayMode()`. Use SQL for comparisons that need more precision than float32. [Data contract and numeric precision](data-contract.md)
+
+`runQuery(sql)` evaluates the predicates you supply. Include the plot's filter conditions to get matching lists or counts. After updating a table used by `sizeSql` or `colorSql`, refresh the plot's attributes with `await plot.update({ data: { reloadPoints: true } })`.
+
+## Select points
+
+Brush a rectangle or select point IDs directly. The GPU stores the selection as a mask. The count includes every selected ID, even if filters or LOD hide some of the points.
+
+```typescript
+plot.brushSelect({ minX: -1, maxX: 1, minY: -1, maxY: 1 });
+const selectedCount = await plot.getSelectionCount();
+```
+
+| Operation | API |
+| --- | --- |
+| Brush in data coordinates | `brushSelect({ minX, maxX, minY, maxY }, options?)` |
+| Brush in canvas pixels | `brushSelectScreenRect({ x0, y0, x1, y1 }, options?)`. Use physical canvas pixels. |
+| Replace the selection with known points | `setSelectedPointIds(ids)`. Use the internal point IDs, which correspond to `rowid`. |
+| Clear or count the selection | `clearSelection()`, `getSelectionCount()`. The count is asynchronous. |
+| Dim during an active brush gesture | Call `setBrushActive(true)` at the start and `setBrushActive(false)` at the end. |
+
+`BrushOptions.mode` can be `replace` (default), `add`, `subtract`, or `toggle`. `target: 'filtered-data'` (default) considers points matching both SQL and GPU conditions before LOD. Set `target: 'all-data'` to consider every input point.
+
+Set the style in `gpu.selection` or call `setSelectionStyle(style)`. The defaults are yellow for `selectedColor`, `1.35` for `selectedSizeScale`, and `0.25` for `unselectedAlpha`. With `highlightSelected: false`, the selected points use their normal colors and sizes while the rest are dimmed. Pass RGBA components from 0 to 1 for `selectedColor`.
+
+## Hover, labels, and point cards
+
+Register `interaction.onPointHover` or `interaction.onLabelHover` to update a tooltip or list when hover changes. To control hover from that list or another view, use the methods below.
+
+| Target | Set, read, or clear it |
+| --- | --- |
+| A point | `await plot.setPointHover(id)`, `getHoveredPoint()`, `clearPointHover()`. |
+| A GeoJSON label | `setLabelHover({ text: 'Cluster A' })` or `setLabelHover({ cluster: 5 })`, `getHoveredLabel()`, `clearLabelHover()`. `getLabels()` returns all loaded labels. |
+| A group of points | `setHoveredPointIds(ids)`, `clearHover()`. This mask restores those points' brightness during selection dimming. The selection and its count are independent. |
+| All hover state | `clearAllHover()` clears the point, label, and group hover states. |
+
+Use `labels.url` or `labels.file` for GeoJSON, or pass the GeoJSON object to `loadLabels()`. The `labels` options also include `fontSize` (default 12), `onClick(label, event)`, and `hoverOutlineOptions`.
+
+Return `false` from `filterLambda` for a nonmatching label. Set `unmatchedLabelOpacity` to dim it using its original color. Pass `filterLambda: null` in an update to clear the filter. [Label and hover outline options](../src/types.ts)
+
+Call `getPointsInViewport(limit = 10)` to find filter matches whose centers are inside the canvas. It checks points before LOD and returns `{ points, limitExceeded, ready }`. Each point has `{ id, x, y }` in data coordinates. The search stops at `limit + 1` matches and returns an empty `points` array if it exceeds the limit. Use the result when `ready` is true and `limitExceeded` is false.
+
+Fetch the candidates' source attributes, current `__size__`, and current `__color__` with `getPointsByIds(ids)`. Use `__point_id__` to match results to point hover events. The method skips missing IDs and skips the query if the list is empty.
+
+To place the cards, read the physical canvas size, zoom, and pan from `getViewState()`. [Point cards in the React example](../examples/react/README.md#point-cards)
+
+| Event | What to do |
+| --- | --- |
+| `viewchange` | Reproject cards after a pan, zoom, or resize. |
+| `pointdatachange` | Refresh candidates when `pending` becomes false. Refresh cached attributes when `attributesChanged` is true. |
+| `destroy` | Clear the stored view state and point attributes when destruction begins. |
+
+## Diagnose rendering and updates
+
+Enable instrumentation with `setInstrumentation(true)`. Read `getFrameStats().drawnCount` for drawn filter matches once `drawnCountStatus` is `ready`. The other statuses are `pending` and `error`. Use `getSelectionCount()` to count selected points. [How to read frame stats](development.md#manual-checks-and-performance-measurements)
+
+`getLastUpdatePlan()?.paths` lists the work done by the most recent `update()`. Changing the bounds on a registered column uses `gpu-filter-uniforms`. Changing the SQL search uses `duckdb-visibility-flags`.
+
+| Path | What changed |
+| --- | --- |
+| `duckdb-all-points` | DuckDB rebuilt point attributes after a `sizeSql` or `colorSql` change, or a `reloadPoints: true` request. |
+| `duckdb-visibility-flags` | DuckDB rebuilt the SQL match flags. |
+| `gpu-filter-columns-buffer` | The library uploaded a new set of numeric filter columns. |
+| `gpu-filter-uniforms` | The library updated range conditions or the display mode for nonmatching points. |
+| `gpu-render-uniforms` | The library updated rendering settings such as opacity, point scale, or the time target. |
+| `label-layer` | The library updated label data or settings, or synchronized the hover size scale. |
+| `interaction-callbacks` | The library updated interaction callbacks. |
+
+Set `gpu.targetRenderTimeMs` to choose a GPU time target for filtering and drawing points. DuckScatter adjusts the LOD keep ratio from those measurements. Loading and CPU label drawing add to the total time, and the workload determines the frame rate.
+
+If you used `data.visiblePointLimit`, `DEFAULT_VISIBLE_POINT_LIMIT`, or `pointBudget`, use the time target and read the resulting `lodKeepRatio`. Import `DEFAULT_TARGET_RENDER_TIME_MS` for the default value.
+
+Subscribe to `error` for initialization failures and errors during rendering. Error codes distinguish shader compilation, pipeline creation, device loss, and readback failures. Shader errors can include the shader name, line number, and source. [Error codes and event types](../src/types.ts)
+
+<details>
+<summary>Check your API choice</summary>
+
+1. Which option changes a range slider's bounds after its column has been registered?
+2. Which method counts every selected ID, including points outside the view or filtered out?
+3. Which result tells a point-card component that it has too many matching points to render cards?
+
+Update `gpuWhereConditions` for the slider. Use `getSelectionCount()` for the selection, and check `limitExceeded` from `getPointsInViewport(limit)` before fetching card attributes.
+
+</details>

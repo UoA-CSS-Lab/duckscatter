@@ -2,12 +2,12 @@
 status: proposed
 ---
 
-# 初期化を継続できない失敗は Promise の reject で通知する
+# Reject the initialization promise when setup cannot continue
 
-初期化を継続できない失敗は `initialize()` の Promise を reject し、設定の無視や任意ラベルの読み込み失敗など、続行できる警告はイベントで通知する方式へ移行する。イベントだけで致命的失敗も通知する方式に比べ、`await` した呼び出し元が成功と失敗を直接区別できることを優先する。無効な必須数値を検証して見つけた場合も、黙って行を除去せず初期化の失敗として扱う。
+Reject the `initialize()` promise when setup cannot continue. Emit a warning for recoverable problems, such as an ignored setting or an optional label that failed to load. Callers can then rely on `await` to tell whether initialization succeeded. Reject invalid required numeric data so row IDs remain tied to the input.
 
-## 互換性と現在の通知
+## Compatibility and current behavior
 
-破壊的変更を伴うリリースに向けた未実装の提案であり、現在の API 保証ではない。現在は致命的な初期化エラーでもイベントを発行して Promise が解決するため、利用側は初期化前に `error` を購読する必要がある。初期化中の全点クエリ失敗では `QUERY_FAILED` を通知し、空データで処理が進む経路もある。`runQuery()` の SQL 失敗は現在も reject される。
+This change requires a breaking release. Today, the promise can resolve after a fatal error, so subscribe to `error` before initializing. A query failure while loading all points can emit `QUERY_FAILED` and continue with empty data. SQL errors already reject the `runQuery()` promise.
 
-移行時は、イベントのみを購読する既存コードへ `try/catch` を追加する必要がある。必須データの読み込み・検証・描画準備のいずれかが失敗した場合、成功したように Promise が解決しないことを確認する。
+After the migration, callers that previously relied on events will need `try/catch`. Check that failures to load or validate required data, or to prepare the renderer, reject the initialization promise.

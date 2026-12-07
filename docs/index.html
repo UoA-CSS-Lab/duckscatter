@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="DuckScatter is a TypeScript library for exploring large scatter plots in the browser. It uses DuckDB-WASM to query Parquet data and WebGPU to draw points.">
+    <title>DuckScatter</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --ink: #172436;
+        --muted: #45556b;
+        --link: #244f8f;
+        --line: #d7e0ec;
+        --control-border: #73839a;
+        --tint: #f4f7fb;
+        --wide-width: 64rem;
+        --control-size: 2.75rem;
+        --gutter: clamp(1rem, 4vw, 2rem);
+        --section-space: clamp(2.75rem, 7vw, 4.75rem);
+        font-family: system-ui, sans-serif;
+        line-height: 1.6;
+      }
+
+      *, *::before, *::after {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        background: #fff;
+        color: var(--ink);
+        overflow-wrap: anywhere;
+      }
+
+      h1, h2, p, pre {
+        margin: 0;
+      }
+
+      h2 {
+        font-size: clamp(1.65rem, 4vw, 2.25rem);
+        line-height: 1.18;
+        letter-spacing: -0.035em;
+      }
+
+      a {
+        color: var(--link);
+        text-underline-offset: 0.2em;
+      }
+
+      :focus-visible {
+        outline: 3px solid var(--link);
+        outline-offset: 4px;
+      }
+
+      main:focus-visible {
+        outline-offset: -3px;
+      }
+
+      .wide, .reading {
+        inline-size: calc(100% - var(--gutter) * 2);
+        margin-inline: auto;
+      }
+
+      .wide {
+        max-inline-size: var(--wide-width);
+      }
+
+      .reading {
+        max-inline-size: min(42rem, 68ch);
+      }
+
+      .skip-link {
+        position: absolute;
+        z-index: 1;
+        inset-block-start: 1rem;
+        inset-inline-start: var(--gutter);
+        padding: 0.5rem 1rem;
+        background: #fff;
+        transform: translateY(calc(-100% - 1rem));
+      }
+
+      .skip-link:focus {
+        transform: none;
+      }
+
+      .hero {
+        padding-block: clamp(3rem, 7vw, 5rem) clamp(1.75rem, 4vw, 2.75rem);
+        text-align: center;
+      }
+
+      .hero h1 {
+        font-size: clamp(2.65rem, 9vw, 5.25rem);
+        font-weight: 800;
+        line-height: 1.08;
+        letter-spacing: -0.05em;
+      }
+
+      .hero p {
+        max-inline-size: 44ch;
+        margin: 1rem auto 0;
+        color: var(--muted);
+        font-size: clamp(1.08rem, 2.3vw, 1.35rem);
+        text-wrap: balance;
+      }
+
+      .project-links, .guide-links, .footer-links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.25rem 1rem;
+      }
+
+      .project-links, .footer-links {
+        justify-content: center;
+      }
+
+      .project-links {
+        gap: 0.75rem;
+        margin-block-start: 1.65rem;
+      }
+
+      .button, .demo a, .guide-links a, .footer-links a {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-inline-size: var(--control-size);
+        min-block-size: var(--control-size);
+      }
+
+      .button {
+        max-inline-size: 100%;
+        padding: 0.5rem 1.25rem;
+        border: 1px solid var(--control-border);
+        border-radius: 0.6rem;
+        color: var(--ink);
+        font-weight: 650;
+        text-decoration: none;
+      }
+
+      .button-primary {
+        border-color: var(--ink);
+        background: var(--ink);
+        color: #fff;
+      }
+
+      @media (hover: hover) {
+        a:hover {
+          color: var(--ink);
+        }
+
+        .button:hover {
+          border-color: var(--link);
+          background: var(--tint);
+        }
+
+        .button-primary:hover {
+          border-color: var(--link);
+          background: var(--link);
+          color: #fff;
+        }
+      }
+
+      @media (max-width: 29rem) {
+        .project-links {
+          display: grid;
+          grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+          max-inline-size: 23rem;
+          margin-inline: auto;
+        }
+
+        .button {
+          padding-inline: 0.75rem;
+        }
+
+        .button-primary {
+          grid-column: 1 / -1;
+        }
+      }
+
+      main, .demo, .quickstart h2 {
+        scroll-margin-block-start: 1rem;
+      }
+
+      .demo {
+        margin-block-end: var(--section-space);
+      }
+
+      @supports (height: 1svh) {
+        .demo {
+          /* 動画の高さを抑え、MP4 リンクとアンカーの前後に余白を確保する。 */
+          max-inline-size: min(var(--wide-width), max(240px, calc((100svh - 4.5rem) * 1264 / 720)));
+        }
+      }
+
+      .demo video {
+        display: block;
+        inline-size: 100%;
+        block-size: auto;
+        border: 1px solid var(--line);
+        border-radius: 0.9rem;
+        background: var(--ink);
+        box-shadow: 0 1px 2px rgb(23 36 54 / 8%), 0 6px 20px rgb(23 36 54 / 10%);
+      }
+
+      .demo p {
+        display: flex;
+        justify-content: flex-end;
+        margin-block-start: 0.5rem;
+        font-size: 0.92rem;
+      }
+
+      .overview, .quickstart {
+        padding-block: var(--section-space);
+      }
+
+      .overview {
+        border-block: 1px solid var(--line);
+        background: var(--tint);
+      }
+
+      .overview h2 {
+        text-align: center;
+      }
+
+      .overview p, .quickstart p {
+        margin-block-start: 1rem;
+        color: var(--muted);
+      }
+
+      code {
+        font-family: ui-monospace, monospace;
+        color: var(--ink);
+      }
+
+      pre {
+        margin-block-start: 1.25rem;
+        padding: 1rem clamp(0.75rem, 4vw, 1.25rem);
+        border-radius: 0.6rem;
+        background: var(--ink);
+        color: #fff;
+        font-size: 0.9rem;
+        white-space: pre-wrap;
+      }
+
+      pre code {
+        color: inherit;
+      }
+
+      .guide-links {
+        column-gap: 1.5rem;
+        margin-block-start: 0.75rem;
+      }
+
+      footer {
+        padding-block: 1.75rem;
+        border-top: 1px solid var(--line);
+        background: var(--tint);
+        text-align: center;
+        font-size: 0.92rem;
+        color: var(--muted);
+      }
+    </style>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <header class="hero wide">
+      <h1>DuckScatter</h1>
+      <p>A TypeScript library for exploring large scatter plots in the browser.</p>
+      <nav class="project-links" aria-label="Project links">
+        <a class="button button-primary" href="#demo">Watch the demo</a>
+        <a class="button" href="#get-started">Get started</a>
+        <a class="button" href="https://github.com/UoA-CSS-Lab/duckscatter">GitHub</a>
+      </nav>
+    </header>
+
+    <main id="main" tabindex="-1">
+      <section class="demo wide" id="demo" tabindex="-1" aria-label="Demo">
+        <!-- 動画の先読みを抑え、再生前は同じ録画のフレームを表示する。 -->
+        <video controls playsinline preload="none" width="1264" height="720"
+          poster="./example-poster.jpg" aria-label="DuckScatter demo">
+          <source src="./example.mp4" type="video/mp4">
+        </video>
+        <p><a href="./example.mp4">Open MP4</a></p>
+      </section>
+
+      <section class="overview" aria-labelledby="overview-title">
+        <div class="reading">
+          <h2 id="overview-title">Overview</h2>
+          <p>Load a Parquet file with <code>x</code> and <code>y</code> columns. Pan and zoom through the plot, filter by other columns, and set point colors and sizes with SQL. Add labels from a GeoJSON file.</p>
+          <p>DuckDB-WASM reads the Parquet file and evaluates SQL. WebGPU applies numeric range filters and draws the points. DuckScatter uses the GPU timings to adjust the number of points it draws.</p>
+        </div>
+      </section>
+
+      <section class="quickstart reading" aria-labelledby="get-started">
+        <h2 id="get-started" tabindex="-1">Get started</h2>
+        <p>Install DuckScatter and DuckDB-WASM in a TypeScript app with a bundler. Use a browser with WebGPU to draw the plot.</p>
+        <pre><code>npm install @uoa-css-lab/duckscatter "@duckdb/duckdb-wasm@^1.30.0"</code></pre>
+        <nav class="guide-links" aria-label="Documentation and examples">
+          <!-- ガイド内のサンプルやソースへの相対リンクは、リポジトリ上の Markdown から解決する。 -->
+          <a href="https://github.com/UoA-CSS-Lab/duckscatter/blob/HEAD/docs/getting-started.md">Setup guide</a>
+          <a href="https://github.com/UoA-CSS-Lab/duckscatter/blob/HEAD/docs/api.md">API reference</a>
+          <a href="https://github.com/UoA-CSS-Lab/duckscatter/tree/HEAD/examples/react">React example source</a>
+        </nav>
+      </section>
+    </main>
+
+    <footer>
+      <div class="wide">
+        <nav class="footer-links" aria-label="Repository and package links">
+          <a href="https://github.com/UoA-CSS-Lab">UoA-CSS-Lab</a>
+          <a href="https://www.npmjs.com/package/@uoa-css-lab/duckscatter">npm package</a>
+          <a href="https://github.com/UoA-CSS-Lab/duckscatter/blob/HEAD/LICENSE">MIT License</a>
+        </nav>
+      </div>
+    </footer>
+  </body>
+</html>

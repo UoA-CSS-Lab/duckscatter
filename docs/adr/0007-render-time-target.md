@@ -2,14 +2,14 @@
 status: accepted
 ---
 
-# 点数指定を目標描画時間と保持率の自動調整に置き換える
+# Use a GPU time target to adjust point density
 
-`data.visiblePointLimit` を廃止し、`gpu.targetRenderTimeMs` で点の絞り込みと GPU 描画に掛ける時間の目標を指定する。既定値は 60 fps の 1 フレーム分に相当する `1000 / 60` ms（約 16.67 ms）とし、React サンプルは時間を変更する UI を設けずこの既定値に固定する。端末・解像度・表示領域・点サイズの違いを固定の点数指定で吸収する代わりに、計測時間から LOD の保持率を調整する。CPU のラベル描画、初期読み込み、ブラシ選択は計測対象に含めず、時間目標や FPS の達成を保証しない。
+`gpu.targetRenderTimeMs` replaces `data.visiblePointLimit` with a time target for GPU filtering and drawing. The default is `1000 / 60` ms, about 16.67 ms. The React example fixes the target at that value. DuckScatter adjusts the LOD keep ratio based on measurements that depend on the device, resolution, viewport, and point sizes. CPU labels, initial loading, and brush selection fall outside the measured interval. The workload determines the actual GPU time and frame rate.
 
-対応環境では `timestamp-query` で最初の compute から最後の描画までを測る。非対応時や読み戻し失敗後は、キュー完了までの粗い経過時間を使い、診断表示でも方式を区別する。保持率は連続値で計測差を追わず、決まった段階を最低 500 ms の間隔で選ぶ。減らす条件と増やす条件に余裕を設け、同じ段階の往復を抑える。パン・ズーム中は保持率を固定し、停止から 200 ms 後に計測を再開する。時間目標への細かな追従より、操作中に点が出入りしないことを優先する。
+Use `timestamp-query` where available, from the first compute pass to the end of the last draw pass. With no GPU timestamp support or after a readback failure, use elapsed time until queue completion and report the source. Move between discrete keep ratios at least 500 ms apart. Use different margins for reduction and increase to avoid oscillating. Hold the ratio during pans and zooms, then resume measurements 200 ms after movement stops. Keeping the points stable during interaction takes priority over fine-grained tracking of the target.
 
-軽い描画だけのフレームは保持率調整に使わず、絞り込みを含む計測を基準にする。初期表示は全点を保持し、実測で時間超過が確認できた場合だけ間引きを試す。初期フレームの負荷を抑えることより、計測前から点群を疎にしないことを優先する。
+Adjust the ratio using measurements that include filtering. Start with all points and try sampling only when measurements show the target is exceeded. This keeps the first view dense, at the cost of a potentially more expensive initial frame.
 
-全点走査やキュー待ちは保持率に比例しない。保持率で処理時間を割る推定だけで調整すると、点を減らしても速くならない場合に下限まで間引かれてしまう。このため、変更前後の処理時間を比較し、目標を超えたままで 5% 以上の改善がなければ元の密度へ戻す。同程度の時間で増やせる点も実測で戻し、固定負荷を理由に疎な保持率へ留めない。目標を達成できない場合に、効果のない間引きより点群の密度を優先する判断であり、目標時間の保証は追加しない。
+A full scan or queue wait may take the same time with fewer drawn points. Measure both densities. If the lower density still misses the target and saves less than 5%, restore the previous ratio. Measure a higher density as well and keep the extra points when the GPU time stays within the tolerance.
 
-利用者の操作が止まった後も有限回の再描画で再調整する。常時描画のループは作らず、データ・解像度・目標時間の変更前の計測や、別の保持率の計測を後から適用しない。描画点の選び方は [ADR-0004](0004-overview-size-priority.md) のサイズ境界と同サイズのハッシュ間引きを維持する。
+Allow a finite number of redraws after input stops. Discard measurements from earlier data, canvas sizes, targets, or keep ratios. Point choice still follows the size cutoff and hash tie-breaker. [ADR 0004](0004-overview-size-priority.md)
