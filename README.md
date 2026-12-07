@@ -23,7 +23,7 @@ Give DuckScatter a Parquet file with `x` and `y` columns. Pan and zoom through t
 
 ## Demo
 
-[Watch the 30-second demo (MP4)](docs/example.mp4)
+[Watch the 30-second demo (MP4)](https://cdn.jsdelivr.net/gh/UoA-CSS-Lab/duckscatter@e13ca3a66719dee5778dcacccb75dab969ab074b/docs/example.mp4)
 
 ## Documentation
 
