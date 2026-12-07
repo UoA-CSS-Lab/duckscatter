@@ -1,43 +1,43 @@
-# データ契約と数値精度
+# Data contract and numeric precision
 
-## 入力と点の対応
+## Input and point identity
 
-点は Parquet で与え、`x` と `y` に座標を持つ。URL のほか `File` / `ArrayBuffer` を受け取れる。その他の列は色・サイズ、条件、利用側の問い合わせに使う。
+Pass Parquet with `x` and `y` coordinates as a URL, `File`, or `ArrayBuffer`. Use the other columns in color and size expressions, filters, and application queries.
 
-初期化時の準備を終えた後は、行集合、行順と点 ID の対応、座標を固定する。`onDatabaseReady` で初回描画用データを生成する前に、派生列や座標を準備することはできる。表示中に元の行や座標を変える場合は、新しい散布図を作成する（[ADR-0001](adr/0001-fixed-input-exploration.md)）。
+Use `onDatabaseReady` to prepare derived columns or coordinates before DuckScatter builds the first point buffer. From then on, keep the rows, point ID mapping, and coordinates fixed. Create a new plot to replace the rows or coordinates. [ADR 0001](adr/0001-fixed-input-exploration.md)
 
-CPU ホバー用の座標キャッシュと四分木は初回読み込み時に構築する。色・サイズの変更や `reloadPoints` による描画属性の再取得では再構築せず、同じ座標と点 ID の対応を再利用する。
+DuckScatter builds the CPU coordinate cache and quadtree on the first load. Changing color or size, or requesting `reloadPoints`, reuses the coordinates and IDs.
 
-点 ID は内部の `rowid` と GPU バッファの添字に対応し、`rowid` は `0..N-1` の連続した値であることを前提とする。利用側が持つ単語 ID や投稿 ID などの業務 ID は別の列として保持する。再読込や入力順の変更をまたいだ点 ID・選択の永続性は保証しない。
+The internal `rowid` maps each point to a GPU buffer index and must remain contiguous from `0` to `N - 1`. Keep domain identifiers, such as a word or post ID, in their own columns. Reloads and changes in input order can change point IDs, so retain domain IDs when persisting a selection across loads.
 
-行を除外する前処理は入力 Parquet の作成時に完了させる。`onDatabaseReady` で行を `DELETE` すると初期化前でも `rowid` が疎になり、バッファ添字と一致しなくなる。初期化時の準備でも、行集合と連続した `rowid` の対応を崩さない。
+Remove unwanted rows before producing the input Parquet. A `DELETE` in `onDatabaseReady` can leave gaps in `rowid` even before the plot is initialized. Preserve the row set and its contiguous index mapping while preparing the dataset.
 
-ラベルは別の GeoJSON の位置付き注釈として与える。点とラベルの数や所属関係は一致を要求しない。
+Provide labels as positioned annotations in a separate GeoJSON file. A label can refer to any location in data space, regardless of point count or cluster membership.
 
-## 数値の前提
+## Numeric requirements
 
-座標と GPU フィルター対象の値は、NULL でなく、float32 に変換した後も有限となる数値を要求する。GPU に渡す範囲条件の値も、その列と同じ単位・基準で指定する。欠損値のある行を除外する場合は入力 Parquet の作成時に行い、値を補完する場合も初回描画用データの生成前に利用側で明示的に処理する。
+Supply numeric, non-NULL coordinates and GPU filter values that remain finite after conversion to float32. Use the column's units and origin for range thresholds. Handle missing values before creating the Parquet file or fill them before DuckScatter builds the first draw buffer.
 
-これは合意した入力条件であり、現在の実装が検証しているという意味ではない。現状は x/y の NULL・NaN・Infinity を明示的に検査せず、GPU フィルター列の NULL は変換により 0 になる。無効値の結果に依存した使い方は避ける。将来の検証では、無効な入力を明示的にエラーとし、行を黙って除去しない（[未対応事項](follow-ups.md#入力の検証)）。
+Validate the data in your app before passing it to DuckScatter. Currently, NULL, NaN, and Infinity in coordinates can reach the renderer, and NULL values in GPU filter columns become zero. Planned validation will reject invalid input while preserving row identity. [Input validation follow-up](follow-ups.md#input-validation)
 
-## SQL と GPU の役割
+## SQL and GPU responsibilities
 
-`whereConditions` は DuckDB で評価し、GPU の数値範囲条件は列値と閾値を float32 に変換して評価する。精密な数値比較が必要な場合は SQL 条件を使う。SQL 自体の判定精度は元データの列型と式に従う。
+DuckDB evaluates `whereConditions` with the precision of the SQL column types and expressions. GPU range filtering converts both values and thresholds to float32. Use SQL when the comparison depends on finer precision.
 
-GPU に渡す点データは、`x・y・color・size` の順で一件 16 バイトに並べる。クエリ結果の `x・y・size` が float32、`color` が 32 ビット整数で、各チャンクの四列が同じバッファ内で連続している場合は、巡回置換とチャンク間の隙間の圧縮により元の Arrow バッファを再利用する。型・配置・チャンクサイズが条件を満たさない場合は別の行バッファへ詰め替える。
+Each point's GPU draw record stores `x`, `y`, `color`, and `size` in 16 bytes. If the query returns float32 `x`, `y`, and `size` with a 32-bit integer `color`, and those four columns are contiguous in each chunk, the library can reuse the Arrow buffer. It permutes the values into point order and compacts gaps between chunks. Other types or layouts use a separate packed buffer.
 
-並べ替えに使う Arrow 結果は内部の一回の読み込みで消費し、上書き前に CPU ホバー用の座標を保持する。属性更新時の座標は既存キャッシュを再利用する。GPU に渡すビューはバッファの途中から始まる場合があり、転送にはビューの `byteOffset` と `byteLength` を使う。
+DuckScatter saves the CPU hover coordinates before packing overwrites the Arrow buffer. It reuses the cache when attributes change. GPU transfers use the view's `byteOffset` and `byteLength`, so a view can start partway through its buffer.
 
-俯瞰 LOD には、サイズ別件数を別クエリで集計して CPU に保持する。SQL の値を float32 に丸めると同じサイズになるグループは合算し、GPU のサイズ比較と揃える。サイズ変更や `reloadPoints` では分布を再取得し、色だけの変更やフィルター・パン・ズームでは再集計しない。点ごとの順位配列は作らず、GPU には境界サイズと同サイズ用のハッシュ閾値だけを渡す。サイズ分布に NULL・float32 変換後の非有限値がある場合はサイズ境界を使わず、ハッシュ間引きに戻る。
+For overview LOD, the CPU holds counts by size from a separate query. Groups that become equal after rounding to float32 are merged. A size change or `reloadPoints` refreshes the distribution. Color changes, filters, pans, and zooms reuse it. The GPU receives a cutoff size and a hash threshold for ties, and falls back to hash sampling if the distribution has NULL or nonfinite float32 sizes.
 
-例えば epoch ミリ秒の `1_700_000_000_000` と、その 1 秒後の値は同じ float32 値になる。日時のスライダーなどに GPU 条件を使う場合は、基準時刻からの差分を適切な単位で持つ列を用意し、条件にも同じ基準を使う。必要な範囲と分解能を満たせるか確認する。
+Two Unix timestamps a second apart can round to the same float32 number. For example, `1_700_000_000_000` and `1_700_000_001_000` epoch milliseconds do. For a GPU date filter, express stored values and thresholds as offsets from the same reference time. Choose a unit that gives you the range and resolution you need.
 
-現在の CPU ホバーは float32 にした列値と、丸める前の JavaScript の範囲条件を比較する。そのため、近似を前提としても CPU と GPU で判定がずれる不整合が残る。例として値 `16_777_216`、下限 `16_777_217` では、GPU では下限も丸められて一致し、CPU ホバーでは一致しない。この不整合は許容する仕様として扱わず、[修正対象](follow-ups.md#cpu-と-gpu-の範囲判定)とする。
+CPU hover currently compares float32 column values with unrounded JavaScript bounds. A value of `16_777_216` with lower bound `16_777_217` passes on the GPU after rounding and fails in CPU hover. [Range comparison follow-up](follow-ups.md#cpu-and-gpu-range-comparisons)
 
-## 問い合わせと件数
+## Queries and counts
 
-SQL で色・サイズの参照テーブルを更新した後は、`plot.update({ data: { reloadPoints: true } })` で全点の描画属性と SQL フィルターの一致フラグを再取得できます。`colorSql` や `sizeSql` の文字列を変える必要はありません。`runQuery()` で SQL を実行するだけでは描画キャッシュは更新しません。この再取得でも行集合、`rowid` と点 ID の対応、座標を固定する前提は同じです。
+After modifying a table used by `sizeSql` or `colorSql`, call `plot.update({ data: { reloadPoints: true } })` to reload point attributes and SQL match flags. Keep the row set, ID mapping, and coordinates fixed. Calling `runQuery()` alone leaves the draw buffers as they were.
 
-`runQuery()` へ渡す SQL に、表示中のフィルター・選択・表示範囲・LOD の条件は自動適用しない。`SELECT COUNT(*) FROM parquet_data` は全件数を返す。集計や一覧を現在の絞り込みに合わせる場合は、利用側が対応する条件をクエリに指定する。
+`SELECT COUNT(*) FROM parquet_data` counts all rows. Add predicates to your `runQuery()` call to count rows that match the plot's filters, selection, or viewport.
 
-`getSelectionCount()` は選択集合の全件数であり、表示中の選択点数ではない。`getFrameStats().drawnCount` は描画された一致点の取得値で、灰色の不一致点を含まず、全描画点数とも異なる。意味は [用語集](../CONTEXT.md)、計測の限界は [開発手順](development.md) を参照。
+`getSelectionCount()` counts all selected points. `getFrameStats().drawnCount` measures drawn filter-matching points. [Glossary](../CONTEXT.md) · [Frame stats](development.md#manual-checks-and-performance-measurements)

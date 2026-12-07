@@ -1,71 +1,101 @@
-# duckscatter
+# DuckScatter
 
-座標計算済みの点群を、散布図として探索するライブラリ。利用側が用意した点と注釈を扱い、点の属性に基づく絞り込みや選択を支える。
+Applications supply points with precomputed coordinates, along with any annotations. DuckScatter draws the points and lets users filter or select them.
 
 ## Language
 
-### 点と注釈
+### Points and annotations
 
-**点（Point）**:
-二次元座標と、その位置に表す対象の属性を持つ一件のデータ。
-_Avoid_: ノード（関係や辺の存在を前提にしない）
+**Point**
 
-**点 ID（Point ID）**:
-ひとつの散布図に読み込んだ点を区別する識別子。データの再読込をまたいで同じ対象を識別する永続 ID とは区別する。
-_Avoid_: 業務 ID、永続 ID
+A record with two-dimensional coordinates and attributes for the object it represents.
 
-**ラベル（Label）**:
-データ空間の位置に付ける文字による注釈。特定の点やクラスタとの対応を必須としない。
-_Avoid_: クラスタ（注釈が表す対象と注釈そのものを区別する）
+_Avoid_ “node,” which suggests edges or relationships.
 
-**点カード（Point card）**:
-ひとつの点に対応する属性情報を、その点の位置を基準に示す詳細表示。
-_Avoid_: ラベル（位置付きの注釈と、点に対応する詳細表示を区別する）
+**Point ID**
 
-### 点の集合
+An identifier for a point within a single loaded plot. The same record can receive a different point ID after reloading.
 
-**全点集合（All points）**:
-ひとつの散布図に読み込んだすべての点。絞り込みや表示範囲の変更によって構成は変わらない。
-_Avoid_: 表示点、可視点
+_Avoid_ “application ID” and “persistent ID.”
 
-**フィルター一致点（Filter-matching points）**:
-現在適用している点のフィルター条件をすべて満たす点。画面内にあることや、描画対象に含まれることは条件としない。
-_Avoid_: 可視点、フィルター済み点（一致・不一致が曖昧になる）
+**Label**
 
-**フィルター不一致点（Filter-nonmatching points）**:
-現在適用している点のフィルター条件を少なくともひとつ満たさない点。
-_Avoid_: フィルター済み点
+Text anchored to a position in data space. It can mark a point, a cluster, or any other location.
 
-**画面内一致点（Viewport filter-matching points）**:
-現在の表示領域内に位置するフィルター一致点。LOD による間引きとは独立した集合。
-_Avoid_: 可視点、描画点
+_Avoid_ using “cluster” for the annotation itself.
 
-**点カード候補（Point card candidate）**:
-点カードによる詳細表示の対象として選ばれた点。カード同士の重なりによって非表示になることと、候補への所属は区別する。
-_Avoid_: 表示カード（実際に表示されたカードとの混同を避ける）
+**Point card**
 
-**描画点（Drawn points）**:
-現在の表示範囲、詳細度、表示モードに応じて描画対象となる点。表示モードによってはフィルター不一致点も含む。
-_Avoid_: 可視点（一致点との混同を避ける）
+A detail view of one point's attributes, placed relative to that point.
 
-**目標描画時間（Target render time）**:
-点の絞り込みと描画に使う GPU 処理時間の目標値。達成を保証する上限や、ラベルを含む画面全体の応答時間とは区別する。
-_Avoid_: 最大描画時間、目標 FPS
+_Avoid_ “label,” which describes a positioned annotation.
 
-**LOD 保持率（LOD keep ratio）**:
-間引きで全点集合から残す割合。表示範囲やフィルターでさらに除かれるため、全点に対して実際に描かれた割合とは区別する。
-_Avoid_: 描画率、フィルター一致率
+### Point sets
 
-**選択点（Selected points）**:
-ブラシや点 ID の指定によって、全点集合から選択した点。絞り込みや間引きで描画対象から外れても、選択集合への所属は変わらない。
-_Avoid_: フィルター一致点、描画点
+**All points**
 
-### ホバー
+Every point loaded into one plot. Filters and changes to the view leave this set intact.
 
-**ポイントホバー（Point hover）**:
-ひとつの点を一時的な注目対象とする状態。
-_Avoid_: ホバーマスク（複数点の強調とは区別する）
+_Avoid_ “visible points.”
 
-**ホバー強調集合（Hover highlight set）**:
-選択に伴う減光を一時的に解除する点の集合。選択集合や、単一点を対象とするポイントホバーとは区別する。
-_Avoid_: 選択、ポイントホバー
+**Filter-matching points**
+
+Points that satisfy all active point filters, regardless of the viewport or drawing decisions.
+
+_Avoid_ “visible points” and “filtered points,” which can refer to either matches or exclusions.
+
+**Filter-nonmatching points**
+
+Points that fail at least one active point filter.
+
+_Avoid_ “filtered points.”
+
+**Viewport filter-matching points**
+
+Filter-matching points within the current viewport, considered before LOD sampling.
+
+_Avoid_ “visible points” and “drawn points.”
+
+**Point card candidate**
+
+A point eligible for a card before layout resolves overlaps.
+
+_Avoid_ “displayed card.”
+
+**Drawn points**
+
+Points the plot draws under the current viewport, level of detail, and filter display mode. In gray mode, this set can include nonmatching points.
+
+_Avoid_ “visible points,” which can be mistaken for filter matches.
+
+**Target render time**
+
+The intended GPU processing time for filtering and drawing points. Overall responsiveness also depends on CPU work such as labels.
+
+_Avoid_ “maximum render time” and “target FPS.”
+
+**LOD keep ratio**
+
+The fraction of all points kept by level-of-detail sampling. Viewport culling and filters can reduce the fraction actually drawn.
+
+_Avoid_ “drawn fraction” and “filter match rate.”
+
+**Selected points**
+
+Points chosen from all points by a brush or by point ID. Filters and sampling determine how these points appear while the selection persists.
+
+_Avoid_ “filter-matching points” and “drawn points.”
+
+### Hover
+
+**Point hover**
+
+Temporary focus on a single point.
+
+_Avoid_ “hover mask,” which applies to a group.
+
+**Hover highlight set**
+
+A set of points temporarily exempt from selection dimming. It is independent of both the selection and single-point hover.
+
+_Avoid_ “selection” and “point hover.”

@@ -2,6 +2,8 @@
 status: accepted
 ---
 
-# 点カードの候補を LOD と独立させ、HTML は利用側で描画する
+# Find point-card candidates before LOD and render their HTML in the app
 
-点カードの候補は画面内一致点から取得し、GPU の LOD による間引きとは独立させる。間引き後の件数を使うと密集した領域を少数点と誤認するため、LOD 前の件数で表示条件を判定し、カード表示によって点本体の描画集合は変更しない。ライブラリは候補取得を提供し、HTML の生成・配置・操作は利用側で扱うことで、特定の UI フレームワークや GPU の描画点 ID の読み戻しに依存させない。
+A dense region can look sparse after GPU sampling. Decide whether to show cards by counting filter matches in the viewport before LOD. Apply the usual drawing rules to the points.
+
+DuckScatter queries the candidates without reading back the drawn point IDs from the GPU. The application handles the HTML, placement, and interactions in its UI framework.
