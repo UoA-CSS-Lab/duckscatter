@@ -66,6 +66,28 @@ Pass an empty array to clear `whereConditions` or `gpuWhereConditions`. DuckScat
 
 `runQuery(sql)` evaluates the predicates you supply. Include the plot's filter conditions to get matching lists or counts. After updating a table used by `sizeSql` or `colorSql`, refresh the plot's attributes with `await plot.update({ data: { reloadPoints: true } })`.
 
+### WebGPU なしで DuckDB クエリを検証する
+
+利用側のテストでは、構築時に `enableWebGPU: false` を指定すると、WebGPU が使えないブラウザでも Parquet の読み込みや SQL を検証できます。`onDatabaseReady`、`runQuery()`、`update()` が発行する DuckDB のクエリは通常と同じです。
+
+```typescript
+const plot = new ScatterPlot({ canvas, dataUrl: '/points.parquet', data: {}, enableWebGPU: false });
+let initializationError: string | undefined;
+plot.on('error', (error) => {
+  if (error.severity !== 'warning') initializationError ??= error.message;
+});
+
+try {
+  await plot.initialize();
+  if (initializationError) throw new Error(initializationError);
+  await plot.runQuery('SELECT COUNT(*) FROM parquet_data');
+} finally {
+  await plot.destroy();
+}
+```
+
+ブラウザと `canvas` は引き続き必要です。WebGPU による点群描画、選択、計測は行われません。Canvas 2D のラベルや、ラベル層が描くホバー表示は残ります。この設定は DuckDB のメモリ使用量を制限しません。省略時は従来どおり WebGPU が必要です。
+
 ## Select points
 
 Brush a rectangle or select point IDs directly. The GPU stores the selection as a mask. The count includes every selected ID, even if filters or LOD hide some of the points.
@@ -118,12 +140,13 @@ To place the cards, read the physical canvas size, zoom, and pan from `getViewSt
 
 Enable instrumentation with `setInstrumentation(true)`. Read `getFrameStats().drawnCount` for drawn filter matches once `drawnCountStatus` is `ready`. The other statuses are `pending` and `error`. Use `getSelectionCount()` to count selected points. [How to read frame stats](development.md#manual-checks-and-performance-measurements)
 
-`getLastUpdatePlan()?.paths` lists the work done by the most recent `update()`. Changing the bounds on a registered column uses `gpu-filter-uniforms`. Changing the SQL search uses `duckdb-visibility-flags`.
+`getLastUpdatePlan()?.paths` で直近の `update()` が実行した処理を確認できます。登録済みの列の範囲を変更すると、WebGPU が有効な場合に `gpu-filter-uniforms` が記録されます。SQL フィルターの変更は、WebGPU の有無にかかわらず `duckdb-visibility-flags` に記録されます。
 
 | Path | What changed |
 | --- | --- |
 | `duckdb-all-points` | DuckDB rebuilt point attributes after a `sizeSql` or `colorSql` change, or a `reloadPoints: true` request. |
 | `duckdb-visibility-flags` | DuckDB rebuilt the SQL match flags. |
+| `duckdb-filter-columns` | DuckDB に新しい数値フィルター列を問い合わせた。設定した列をすべて解除するときは問い合わせない。 |
 | `gpu-filter-columns-buffer` | The library uploaded a new set of numeric filter columns. |
 | `gpu-filter-uniforms` | The library updated range conditions or the display mode for nonmatching points. |
 | `gpu-render-uniforms` | The library updated rendering settings such as opacity, point scale, or the time target. |

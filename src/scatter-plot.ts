@@ -26,6 +26,8 @@ import { createError } from './errors.js';
 import { WebGPUInitializationError } from './renderer/gpu-errors.js';
 import { worldBounds } from './util/view-transform.js';
 
+type ScatterPlotUpdateOptions = Partial<Omit<ScatterPlotOptions, 'enableWebGPU'>>;
+
 /**
  * WebGPUを使用して散布図を描画するメインクラス
  *
@@ -39,6 +41,7 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
   private gpuLayer: GpuLayer;
   private labelLayer: LabelLayer;
   private readonly canvas: HTMLCanvasElement;
+  private readonly webGPUEnabled: boolean;
   /** 初期化と更新の途中に、古いフィルターで候補を公開しないための状態。 */
   private pointDataReady = false;
   private pointDataPending = 0;
@@ -66,6 +69,7 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
   constructor(options: ScatterPlotOptions) {
     super();
     this.canvas = options.canvas;
+    this.webGPUEnabled = options.enableWebGPU !== false;
 
     this.dataLayer = new DataLayer({
       sizeSql: options.data.sizeSql,
@@ -118,12 +122,13 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
   }
 
   /**
-   * WebGPUを初期化し、レンダリングリソースを作成する
+   * 点データを読み込み、WebGPU が有効なら描画リソースも作成する。
    */
   async initialize(): Promise<void> {
     try {
       const allPointsData = await this.dataLayer.initialize(this.dataSource, this.onDatabaseReady);
-      await this.gpuLayer.initialize(allPointsData);
+      // WebGPU なしでも同じ DuckDB のクエリを検証できるよう、データ準備は省かない。
+      if (this.webGPUEnabled) await this.gpuLayer.initialize(allPointsData);
 
       const gpuFilterData = await this.dataLayer.loadGpuFilterColumns();
       if (gpuFilterData) {
@@ -322,10 +327,10 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
   }
 
   /**
-   * 散布図をレンダリングする（GPUレイヤーとラベルの両方）
+   * ラベルを描画し、WebGPU が有効なら点群も描画する。
    */
   render(): void {
-    this.gpuLayer.render();
+    if (this.webGPUEnabled) this.gpuLayer.render();
     this.labelLayer.render();
     const view = this.getViewState();
     const previous = this.lastView;
@@ -355,7 +360,7 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
    * プロットデータを更新して再レンダリングする
    * @param options 更新する設定オプション
    */
-  async update(options: Partial<ScatterPlotOptions>): Promise<void> {
+  async update(options: ScatterPlotUpdateOptions): Promise<void> {
     const data = options.data;
     const affectsPoints =
       data !== undefined &&
@@ -385,7 +390,7 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
   }
 
   /** 更新開始から完了までを通知したうえで、既存の各レイヤー更新を実行する。 */
-  private async applyUpdate(options: Partial<ScatterPlotOptions>): Promise<void> {
+  private async applyUpdate(options: ScatterPlotUpdateOptions): Promise<void> {
     const updatePaths = new Set<ScatterPlotUpdatePath>();
     if (options.data !== undefined) {
       const gpuWhereConditionsChanged = options.data.gpuWhereConditions !== undefined;
@@ -409,10 +414,12 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
       }
 
       if (result.gpuFilterColumnsChanged) {
-        updatePaths.add('gpu-filter-columns-buffer');
+        // 列をすべて解除する場合は DuckDB へ問い合わせない。
+        if (options.data.gpuFilterColumns?.length) updatePaths.add('duckdb-filter-columns');
         const gpuFilterData = await this.dataLayer.loadGpuFilterColumns();
         if (gpuFilterData) {
           this.gpuLayer.uploadFilterColumns(gpuFilterData.data);
+          updatePaths.add('gpu-filter-columns-buffer');
           this.gpuFilterColumnMapping = gpuFilterData.columnMapping;
         } else {
           this.gpuFilterColumnMapping.clear();
@@ -499,22 +506,27 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
     const orderedPaths: ScatterPlotUpdatePath[] = [
       'duckdb-all-points',
       'duckdb-visibility-flags',
+      'duckdb-filter-columns',
       'gpu-filter-columns-buffer',
       'gpu-filter-uniforms',
       'gpu-render-uniforms',
       'label-layer',
       'interaction-callbacks',
     ];
-    const paths = orderedPaths.filter((path) => pathsSet.has(path));
+    // WebGPU を初期化しない場合、GPU 専用の処理は実行されていない。
+    const paths = orderedPaths.filter(
+      (path) => pathsSet.has(path) && (this.webGPUEnabled || !path.startsWith('gpu-'))
+    );
+    const hasPath = (path: ScatterPlotUpdatePath): boolean => paths.includes(path);
     return {
       paths,
-      duckdbAllPointsReload: pathsSet.has('duckdb-all-points'),
-      duckdbVisibilityReload: pathsSet.has('duckdb-visibility-flags'),
-      gpuFilterColumnUpload: pathsSet.has('gpu-filter-columns-buffer'),
-      gpuFilterUniformUpdate: pathsSet.has('gpu-filter-uniforms'),
-      gpuRenderUniformUpdate: pathsSet.has('gpu-render-uniforms'),
-      labelLayerUpdate: pathsSet.has('label-layer'),
-      interactionUpdate: pathsSet.has('interaction-callbacks'),
+      duckdbAllPointsReload: hasPath('duckdb-all-points'),
+      duckdbVisibilityReload: hasPath('duckdb-visibility-flags'),
+      gpuFilterColumnUpload: hasPath('gpu-filter-columns-buffer'),
+      gpuFilterUniformUpdate: hasPath('gpu-filter-uniforms'),
+      gpuRenderUniformUpdate: hasPath('gpu-render-uniforms'),
+      labelLayerUpdate: hasPath('label-layer'),
+      interactionUpdate: hasPath('interaction-callbacks'),
     };
   }
 

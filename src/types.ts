@@ -209,6 +209,8 @@ export type ScatterPlotUpdatePath =
   | 'duckdb-all-points'
   /** whereConditions の変更、または全点再読込に伴い DuckDB で visibility bitmap を更新した */
   | 'duckdb-visibility-flags'
+  /** gpuFilterColumns の変更により DuckDB にフィルター列を問い合わせた */
+  | 'duckdb-filter-columns'
   /** gpuFilterColumns の変更により GPU filter column buffer を再アップロードした */
   | 'gpu-filter-columns-buffer'
   /** gpuWhereConditions/filteredPointDisplayMode の変更により GPU filter uniforms を更新した */
@@ -359,6 +361,8 @@ export interface InteractionOptions {
 export interface ScatterPlotOptions {
   /** レンダリング先のCanvas要素 */
   canvas: HTMLCanvasElement;
+  /** 構築時に false を指定すると WebGPU の初期化と点群描画を省く。DuckDB は通常どおり動く（既定: true）。 */
+  enableWebGPU?: boolean;
   /** Parquetデータを取得するURL */
   dataUrl?: string;
   /** ローカルのParquetファイル（FileまたはArrayBuffer） */
