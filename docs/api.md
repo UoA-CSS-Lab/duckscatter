@@ -128,7 +128,7 @@ Call `getPointsInViewport(limit = 10)` to find filter matches whose centers are 
 
 Fetch the candidates' source attributes, current `__size__`, and current `__color__` with `getPointsByIds(ids)`. Use `__point_id__` to match results to point hover events. The method skips missing IDs and skips the query if the list is empty.
 
-To place the cards, read the physical canvas size, zoom, and pan from `getViewState()`. [Point cards in the React example](../examples/react/README.md#point-cards)
+To place the cards, read the physical canvas size, zoom, and pan from `getViewState()`.
 
 | Event | What to do |
 | --- | --- |

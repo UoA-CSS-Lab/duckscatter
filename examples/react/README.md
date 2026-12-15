@@ -29,16 +29,6 @@ npm run preview
 
 The build checks types and writes static files to `dist/`. Preview serves them at `http://localhost:3000`. Deploy the contents of `dist/` to a static host. Run `npm run lint` from `examples/react`.
 
-## Point cards
-
-The app shows headlines and publication dates beside points when the viewport contains no more filter matches than the point-card limit. The default is 100. Set the limit to 0 to hide cards. The app counts before LOD, so a point removed by sampling can still get a card. Gray nonmatching points fall outside the candidate set.
-
-A tail connects each card to its point. The app places cards above their points when there is room, below them near the top, and farther inward near the sides. If cards overlap, larger points get priority and lower `rowid` wins ties.
-
-Cards follow their points during pans and zooms. After about 150 ms of inactivity, the app checks candidates and placement again. Pointer and wheel events pass through the cards to the plot, so hover tooltips still work for points with cards.
-
-`PointCardOverlay` renders and positions the HTML. `PointCardStore` listens for changes and fetches source attributes and the current `__size__` in one `getPointsByIds()` call. The card displays whichever values are available and appears only when the point has a headline or date. The store caches attributes by candidate IDs and invalidates the cache when point attributes change. [Point-card APIs](../../docs/api.md#hover-labels-and-point-cards)
-
 ## Display settings
 
 The example uses the default GPU time target of `1000 / 60` ms (about 16.67 ms). DuckScatter measures GPU filtering and drawing to set the LOD keep ratio. The perf panel shows the target, the keep ratio, the measured time, and its source. CPU labels add to the total time, and the actual frame rate depends on the device and workload.
