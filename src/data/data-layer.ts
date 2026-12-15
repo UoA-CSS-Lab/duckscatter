@@ -11,11 +11,11 @@ import type {
 import { createError } from '../errors.js';
 import type { AllPointsData, GpuLayer, PickSelection } from '../renderer/gpu-layer.js';
 import type { RenderFilterCondition } from '../renderer/point-uniforms.js';
-import { SpatialPointIndex } from './spatial-index.js';
+import { distSqToBounds, SpatialPointIndex } from './spatial-index.js';
 import { PointPacker, type PointCoordinates } from './point-packing.js';
 import { createLodSizeDistribution, passesLod, type LodSizeDistribution } from './lod.js';
 import { GPU_FILTER_COLUMN_COMPONENTS, MAX_GPU_FILTER_COLUMNS } from '../constants.js';
-import { screenToWorld } from '../util/view-transform.js';
+import { screenToWorld, worldBounds } from '../util/view-transform.js';
 
 /**
  * DataLayerの設定オプション
@@ -589,12 +589,9 @@ export class DataLayer {
       return null;
     }
 
-    const { x: worldX, y: worldY } = screenToWorld(
-      screenX,
-      screenY,
-      { width: canvasWidth, height: canvasHeight, zoom, panX, panY },
-      aspectRatio
-    );
+    const view = { width: canvasWidth, height: canvasHeight, zoom, panX, panY };
+    const { x: worldX, y: worldY } = screenToWorld(screenX, screenY, view, aspectRatio);
+    const viewport = worldBounds(view, aspectRatio);
 
     const pixelToWorld = (2 * aspectRatio) / (canvasWidth * zoom);
     const minimumRadius = thresholdPixels * pixelToWorld;
@@ -617,7 +614,13 @@ export class DataLayer {
           // 最大サイズは枝の探索範囲にだけ使い、各候補は自分の半径で判定する。
           const size = this.pointSizes[index];
           const fill = Math.abs(size * scale);
-          if (!fill || distanceSq >= Math.max(minimumRadius, fill + outline) ** 2) return false;
+          const radius = fill + (size > 0 ? outline : 0);
+          if (!fill || distanceSq >= Math.max(minimumRadius, radius) ** 2) return false;
+
+          // GPU の余白とクリック用の最小半径は表示範囲に含めない。四隅でも円が重なる点だけを残す。
+          const x = this.pointsCache.xArr[index];
+          const y = this.pointsCache.yArr[index];
+          if (distSqToBounds(viewport, x, y) >= radius * radius) return false;
 
           // 透明な選択点を先に拾うと、背後の表示点までクリックできなくなる。
           if (selectedOnly && style?.highlightSelected) {
@@ -633,13 +636,11 @@ export class DataLayer {
           const filter = draw?.filter;
           if (!filter) return true;
           const { bounds, lodThreshold, cutoff } = filter;
-          const x = Math.fround(this.pointsCache.xArr[index]);
-          const y = Math.fround(this.pointsCache.yArr[index]);
           return (
-            x >= Math.fround(bounds.minX) &&
-            x <= Math.fround(bounds.maxX) &&
-            y >= Math.fround(bounds.minY) &&
-            y <= Math.fround(bounds.maxY) &&
+            Math.fround(x) >= Math.fround(bounds.minX) &&
+            Math.fround(x) <= Math.fround(bounds.maxX) &&
+            Math.fround(y) >= Math.fround(bounds.minY) &&
+            Math.fround(y) <= Math.fround(bounds.maxY) &&
             passesLod(index, size, lodThreshold, cutoff)
           );
         },

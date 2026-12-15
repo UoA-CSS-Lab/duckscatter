@@ -39,7 +39,7 @@ class QuadTreeNode {
  * 検索点から境界矩形までの距離の二乗を計算する
  * 検索点が矩形内にある場合は0を返す
  */
-function distSqToBounds(bounds: Bounds, x: number, y: number): number {
+export function distSqToBounds(bounds: Bounds, x: number, y: number): number {
   let distSq = 0;
   if (x < bounds.minX) {
     const d = bounds.minX - x;
