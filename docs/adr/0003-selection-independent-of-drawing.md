@@ -6,6 +6,8 @@ status: accepted
 
 Selection covers all loaded points and persists through changes to filters, the viewport, and LOD.
 
-The GPU stores one selection bit per point and reads the mask when drawing. `getSelectionCount()` reads back the count asynchronously (`8b6daa0`). It counts every selected point. Derive matching or drawn subsets in the application.
+The GPU stores one selection bit per point. `getSelectionCount()` reads back the count asynchronously (`8b6daa0`). It counts every selected point. Derive matching or drawn subsets in the application.
 
-Selection and hover highlights use the normal LOD, filter, and viewport rules. This preserves the point density chosen by LOD. Use a count or list in the app to show the selection, including points outside the current view. DuckScatter draws the single-point hover outline in a separate layer.
+Drawing selection highlights in the normal point pass made chosen points disappear when sampling changed. Draw selected points and their outlines on Canvas 2D instead. Apply filters and viewport clipping, but never sample this layer. The GPU skips those points to avoid blending them twice. This trades a mask readback after brushing and extra CPU drawing work for stable selection visibility.
+
+The hover highlight set still uses normal LOD. The single-point hover outline is independent of selection.

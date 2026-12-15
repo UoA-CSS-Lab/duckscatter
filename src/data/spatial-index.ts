@@ -58,6 +58,27 @@ export function distSqToBounds(bounds: Bounds, x: number, y: number): number {
   return distSq;
 }
 
+/** 選択点の描画とポインター判定で、SQL の一致条件と範囲端のフェードを共有する。 */
+export function pointFilterAlpha(
+  index: number,
+  visibilityFlags: Uint32Array,
+  values: Float32Array,
+  ranges: readonly RenderFilterCondition[]
+): number {
+  if (visibilityFlags.length && !(visibilityFlags[index >>> 5] & (1 << (index & 31)))) return 0;
+  if (!values.length || !ranges.length) return 1;
+  let alpha = 1;
+  for (const { columnIndex, min, max, fade } of ranges) {
+    const value = values[index * 4 + columnIndex];
+    if (!(value >= min && value <= max)) return 0;
+    if (fade && fade.width > 0) {
+      if (fade.edges !== 'max') alpha *= Math.min(1, (value - min) / fade.width);
+      if (fade.edges !== 'min') alpha *= Math.min(1, (max - value) / fade.width);
+    }
+  }
+  return alpha;
+}
+
 /**
  * ポイント検索用の四分木空間インデックス
  * 全ポイントを格納し、閾値内の最近傍検索を実行する。
@@ -341,26 +362,11 @@ export class SpatialPointIndex {
   ): number | null {
     if (!this.quadTree) return null;
 
-    const checkVisibility = visibilityFlags.length > 0;
-    const checkGpuFilter = filterColumnData.length > 0 && gpuFilterRanges.length > 0;
-
     const isVisible = (index: number, distanceSq: number): boolean => {
-      if (checkVisibility) {
-        if ((visibilityFlags[index >> 5] & (1 << (index & 31))) === 0) return false;
-      }
-      if (checkGpuFilter) {
-        const base = index * 4;
-        for (const r of gpuFilterRanges) {
-          const v = filterColumnData[base + r.columnIndex];
-          if (!(v >= r.min && v <= r.max)) return false;
-          // フェード端は範囲内でも透明。矩形検索と違い、ポインターの候補には含めない。
-          if (r.fade && r.fade.width > 0) {
-            if (v === r.min && r.fade.edges !== 'max') return false;
-            if (v === r.max && r.fade.edges !== 'min') return false;
-          }
-        }
-      }
-      return isHit?.(index, distanceSq) ?? true;
+      return (
+        pointFilterAlpha(index, visibilityFlags, filterColumnData, gpuFilterRanges) > 0 &&
+        (isHit?.(index, distanceSq) ?? true)
+      );
     };
 
     return this.quadTree.findNearest(queryX, queryY, thresholdSq, isVisible, directIds);

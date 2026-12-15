@@ -51,7 +51,8 @@ const COUNT_UNIFORM_SIZE = 16;
 const MAX_REFINEMENT_FRAMES = 96;
 /** 少数の ID 指定は四分木をたどらず直接調べる。大量選択ではビット列だけを持つ。 */
 const DIRECT_PICK_LIMIT = 64;
-export interface PickSelection {
+/** 選択点の描画とポインター判定で共有する同じ世代のマスク。 */
+export interface SelectionMask {
   flags: Uint32Array;
   ids?: number[];
 }
@@ -166,8 +167,8 @@ export class GpuLayer {
   private pickHoverFlags?: Uint32Array;
   /** GPU 常駐 selection bitset（1bit/point, brush で atomic 更新） */
   private selectionFlagsBuffer: GPUBuffer | null = null;
-  /** null は未選択、undefined は GPU ブラシ更新後でまだ点の判定がない状態。 */
-  private pickSelection: PickSelection | null | undefined | Promise<void> = null;
+  /** ID 指定は同期的に反映し、ブラシ更新中だけ読み戻し完了を待つ。 */
+  private selectionMask: SelectionMask | null | Promise<boolean> = null;
   /** selection bit 数（render の強調/減衰ゲート用, u32×1） */
   private selectionCountBuffer: GPUBuffer | null = null;
   /** GPU 常駐 hover bitset（1bit/point）。ホバー中クラスタのノードを selection dim から除外して強調。selection とは独立 */
@@ -645,7 +646,7 @@ export class GpuLayer {
   private createSelectionBuffers(totalCount: number): void {
     if (!this.context.device) return;
 
-    this.pickSelection = null;
+    this.selectionMask = null;
     this.pickHoverFlags = undefined;
     const wordCount = Math.max(1, Math.ceil(totalCount / 32));
 
@@ -1700,14 +1701,15 @@ export class GpuLayer {
   }
 
   /**
-   * データ空間矩形で selection bitset を更新する（GPU 常駐, CPU 読み戻しなし）。
-   * brush pass で bit を更新し、続く count pass で選択数を集計する。
+   * 矩形で選択ビットを更新して件数を集計し、Canvas 用にマスクだけを読み戻す。
+   * 新しい選択操作に置き換わった場合は描画を要求しない。
    * @param bounds データ空間の矩形（順不同で可、内部で min/max 正規化）
    * @param options 合成モード（既定 'replace'）/ 対象集合（既定 'filtered-data'）
    */
-  brushSelect(bounds: BrushBounds, options?: BrushOptions): void {
+  brushSelect(bounds: BrushBounds, options?: BrushOptions): Promise<boolean> | undefined {
     if (
       !this.context.device ||
+      !this.selectionFlagsBuffer ||
       !this.brushUniformBuffer ||
       !this.brushSelectionBindGroup ||
       this.totalPointCount === 0
@@ -1728,17 +1730,20 @@ export class GpuLayer {
     this.context.device.queue.writeBuffer(this.brushUniformBuffer, 0, brushData);
 
     this.dispatchBrushAndCount();
-    this.pickSelection = undefined;
+    return this.readBrushSelection(this.selectionFlagsBuffer);
   }
 
   /**
    * キャンバス画面座標（物理ピクセル）の矩形で selection を更新する。
    * 現在の zoom / pan を使ってデータ空間へ変換してから brushSelect する。
    */
-  brushSelectScreenRect(rect: ScreenBrushRect, options?: BrushOptions): void {
+  brushSelectScreenRect(
+    rect: ScreenBrushRect,
+    options?: BrushOptions
+  ): Promise<boolean> | undefined {
     const a = this.screenToWorld(rect.x0, rect.y0);
     const b = this.screenToWorld(rect.x1, rect.y1);
-    this.brushSelect({ minX: a.x, maxX: b.x, minY: a.y, maxY: b.y }, options);
+    return this.brushSelect({ minX: a.x, maxX: b.x, minY: a.y, maxY: b.y }, options);
   }
 
   /**
@@ -1765,7 +1770,7 @@ export class GpuLayer {
     }
     this.context.device.queue.writeBuffer(this.selectionFlagsBuffer, 0, bitset);
     this.context.device.queue.writeBuffer(this.selectionCountBuffer, 0, new Uint32Array([count]));
-    this.pickSelection = count
+    this.selectionMask = count
       ? { flags: bitset, ids: count <= DIRECT_PICK_LIMIT ? directIds : undefined }
       : null;
   }
@@ -1774,7 +1779,7 @@ export class GpuLayer {
    * selection を全クリアする。
    */
   clearSelection(): void {
-    this.pickSelection = null;
+    this.selectionMask = null;
     if (!this.context.device || !this.selectionFlagsBuffer || !this.selectionCountBuffer) return;
     const wordCount = Math.max(1, Math.ceil(this.totalPointCount / 32));
     this.context.device.queue.writeBuffer(this.selectionFlagsBuffer, 0, new Uint32Array(wordCount));
@@ -1932,29 +1937,28 @@ export class GpuLayer {
     }
   }
 
-  /** ID 指定は手元のビット列を使い、ブラシ後は最初の判定だけ GPU の選択結果を読む。 */
-  getPickSelection(): PickSelection | null | Promise<void> {
-    if (this.pickSelection !== undefined) return this.pickSelection;
-    if (!this.selectionFlagsBuffer || !this.context.device) return null;
-    const pending = this.readSelectionBuffer(this.selectionFlagsBuffer).then(
+  getSelectionMask(): SelectionMask | null | Promise<boolean> {
+    return this.selectionMask;
+  }
+
+  /** 読み戻しの開始後にブラシ・直接指定・解除・破棄があれば、古い結果を反映しない。 */
+  private readBrushSelection(buffer: GPUBuffer): Promise<boolean> {
+    const pending: Promise<boolean> = this.readSelectionBuffer(buffer).then(
       (flags) => {
-        // 読み戻し中に次のブラシや解除があったら、新しい選択を上書きしない。
-        if (this.pickSelection !== pending) return;
-        this.pickSelection = flags.some((word) => word !== 0) ? { flags } : null;
+        if (this.selectionMask !== pending) return false;
+        this.selectionMask = flags.some((word) => word !== 0) ? { flags } : null;
+        return true;
       },
       (error) => {
-        if (this.pickSelection === pending) {
-          this.pickSelection = null;
-          this.context.reportError(
-            createError(
-              'GPU_READBACK_FAILED',
-              `Selection readback failed: ${gpuErrorMessage(error)}`
-            )
-          );
-        }
+        if (this.selectionMask !== pending) return false;
+        this.selectionMask = null;
+        this.context.reportError(
+          createError('GPU_READBACK_FAILED', `Selection readback failed: ${gpuErrorMessage(error)}`)
+        );
+        return true;
       }
     );
-    this.pickSelection = pending;
+    this.selectionMask = pending;
     return pending;
   }
 
@@ -2059,7 +2063,7 @@ export class GpuLayer {
    */
   destroy(): void {
     this.disposed = true;
-    this.pickSelection = null;
+    this.selectionMask = null;
     this.pickHoverFlags = undefined;
     this.pendingFilter = this.drawnFilter = undefined;
     this.timingGeneration++;

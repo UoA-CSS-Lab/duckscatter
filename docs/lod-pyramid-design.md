@@ -10,7 +10,7 @@ Commit `6e55edd` (package version `1.22.0`) differs from the proposed design in 
 
 - The overview currently uses a size cutoff with a PCG hash for ties. Zoomed-in views use PCG sampling. The original PCG-only comparisons and `1.11.0` compatibility assumptions describe an earlier baseline.
 - Storage binding `8` for `lodPriority` was removed. Compute uniform slots `17`, `18`, and `19` now hold `useSizeCutoff`, `sizeCutoff`, and `tieHashThreshold`. The original proposal treated these slots as spare.
-- The proposed foreground exemption for selections, hover highlights, and filter matches is unimplemented. The review chose to keep selection and hover highlighting in the normal LOD and filter path. Any new foreground proposal must revisit that decision. [ADR 0003](adr/0003-selection-independent-of-drawing.md)
+- Selected points now use a Canvas 2D overlay independent of LOD. Hover highlight sets and other filter matches still use normal GPU sampling. [ADR 0003](adr/0003-selection-independent-of-drawing.md)
 - The current implementation adjusts keep ratio to `gpu.targetRenderTimeMs`, which defaults to `1000 / 60` ms (about 16.67 ms). The original point-budget and density estimates relied on the retired `visiblePointLimit` setting.
 - `E:/duckscatter`, `scatterPlotConfig`, `useScatterPlot`, and the post list refer to the application that prompted this proposal.
 

@@ -420,7 +420,7 @@ export interface FrameStats {
   computeRan: boolean;
   /** 直近に compute へ処理を要求した点数。GPU の実行成功を保証する値ではない。idle でも保持する。 */
   processedCount: number;
-  /** 直近に compute が走ったフレームの描画点数（visibleIndices 件数, 非同期読み戻し・sticky） */
+  /** LOD 後の GPU 一致リストの件数。選択点の除外前で、Canvas の描画数は別途加算しない。 */
   drawnCount: number;
   /** 描画件数を正常に読み戻せたか。未計測・失敗を実測の 0 件と区別する。 */
   drawnCountStatus: 'pending' | 'ready' | 'error';

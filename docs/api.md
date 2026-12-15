@@ -144,7 +144,7 @@ try {
 
 ## Select points
 
-Brush a rectangle or select point IDs directly. The GPU stores the selection as a mask. The count includes every selected ID, even if filters or LOD hide some of the points.
+Brush a rectangle or select point IDs directly. DuckScatter draws selected points on Canvas 2D above the WebGPU point cloud, even when LOD would skip them. This works with labels hidden or unloaded. The count includes every selected ID, including points outside the viewport or excluded by filters.
 
 ```typescript
 plot.brushSelect({ minX: -1, maxX: 1, minY: -1, maxY: 1 });
@@ -177,13 +177,13 @@ plot.setSelectedPointIds([3, 7, 11]);
 
 `selectedOutlineWidth` extends outward from the point in drawing-buffer pixels and stays constant as you zoom. Set it to `0` to hide outlines without clearing the selection. `selectedOutlineColor` defaults to white. Both colors use RGBA components from 0 to 1.
 
-Brushing uses the same style. Clearing hover leaves the selection intact. Points hidden by filters or LOD and points shown in gray because they failed a filter have no outline.
+Brushing uses the same style. Clearing hover leaves the selection intact. Points that fail a filter have no selection highlight, even in gray mode.
 
 ## Hover, labels, and point cards
 
 Register `interaction.onPointHover` or `interaction.onLabelHover` to update a tooltip or list when hover changes. To control hover from that list or another view, use the methods below.
 
-Pointer hover and clicks use the same hit test. Labels take precedence. Points excluded by filters, viewport culling, or LOD are not candidates. Neither are fully transparent or zero-size points. Among the remaining points under the pointer, the nearest selected point wins, even if an unselected point is closer. If no selected point is hit, the nearest matching point wins.
+Pointer hover and clicks use the same hit test. Labels take precedence. The nearest selected point under the pointer wins, even if LOD would skip it or an unselected point is closer. Otherwise, the nearest matching point drawn by WebGPU wins. Both searches exclude filter failures, fully transparent points, and zero-size points.
 
 The hit radius includes selection scaling and the outline, with a minimum of 10 drawing-buffer pixels. At the canvas edge, the point or its outline must overlap the canvas. The extra hit area alone does not count.
 

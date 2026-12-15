@@ -1,4 +1,14 @@
-import type { Color4f } from '../types.js';
+import type { Color4f, SelectionStyle } from '../types.js';
+
+/** 選択点の描画とヒット判定に使う倍率と外側の線幅。線幅にはズームを掛けない。 */
+export function selectionMetrics(style?: Required<SelectionStyle>) {
+  const width = style?.selectedOutlineWidth ?? 0;
+  return {
+    multiplier: style?.highlightSelected ? style.selectedSizeScale : 1,
+    outline:
+      style && style.selectedOutlineColor.a > 0 && Number.isFinite(width) && width > 0 ? width : 0,
+  };
+}
 
 /**
  * 行データからポイントの色を取得する

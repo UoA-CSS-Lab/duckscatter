@@ -36,4 +36,4 @@ The built library imports `@duckdb/duckdb-wasm` at runtime. The package lists it
 
 ## Revisit the LOD pyramid
 
-The [LOD pyramid proposal](lod-pyramid-design.md) conflicts with the current binding layout, size-prioritized overview sampling, and the decision to keep selection and hover highlighting in the normal draw path. Resolve the differences listed at the start of that proposal and review the design before implementing it.
+The [LOD pyramid proposal](lod-pyramid-design.md) conflicts with the current binding layout, size-prioritized overview sampling, and separate Canvas selection overlay. Resolve the differences listed at the start of that proposal and review the design before implementing it.

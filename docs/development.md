@@ -46,7 +46,7 @@ console.log(plot.getLastUpdatePlan());
 | --- | --- |
 | `fps` | A smoothed rate based on calls to `GpuLayer.render()`. Browser display refresh is a separate rate. |
 | `processedCount` | Points scanned by the most recent compute pass. This is currently all points. |
-| `drawnCount` | An asynchronous readback for `visibleIndices`, which contains drawn matches. Gray nonmatching points are counted separately in the draw path. |
+| `drawnCount` | The GPU match list length after LOD, before the vertex shader skips selections. It excludes gray nonmatches and does not count the Canvas overlay separately. |
 | `cpuEncodeMs` | CPU time within the GPU layer, before label drawing. |
 | `targetRenderTimeMs` | The requested GPU processing time target. |
 | `lodKeepRatio` | Fraction retained during LOD sampling, before viewport and filter checks. |

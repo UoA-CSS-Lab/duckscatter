@@ -9,13 +9,14 @@ import type {
   PointAttributes,
 } from '../types.js';
 import { createError } from '../errors.js';
-import type { AllPointsData, GpuLayer, PickSelection } from '../renderer/gpu-layer.js';
+import type { AllPointsData, GpuLayer, SelectionMask } from '../renderer/gpu-layer.js';
 import type { RenderFilterCondition } from '../renderer/point-uniforms.js';
-import { distSqToBounds, SpatialPointIndex } from './spatial-index.js';
+import { distSqToBounds, pointFilterAlpha, SpatialPointIndex } from './spatial-index.js';
 import { PointPacker, type PointCoordinates } from './point-packing.js';
 import { createLodSizeDistribution, passesLod, type LodSizeDistribution } from './lod.js';
 import { GPU_FILTER_COLUMN_COMPONENTS, MAX_GPU_FILTER_COLUMNS } from '../constants.js';
 import { screenToWorld, worldBounds } from '../util/view-transform.js';
+import { selectionMetrics } from '../util/point.js';
 
 /**
  * DataLayerの設定オプション
@@ -91,8 +92,8 @@ export class DataLayer {
   };
   /** GPU に渡したサイズを点 ID 順に保持し、ホバーも同じ半径で判定する。 */
   private pointSizes = new Float32Array(0);
-  /** 元の ARGB が完全に透明な点だけを記録する。選択色で再表示される場合がある。 */
-  private transparentFlags?: Uint32Array;
+  /** 選択点の元の塗りを SQL の再実行なしに復元する。上位 8 ビットはヒット判定にも使う。 */
+  private pointColors = new Uint32Array(0);
   /** 大きな点の外周を探索範囲から落とさないための最大半径。 */
   private maxPointSize = 0;
 
@@ -190,7 +191,7 @@ export class DataLayer {
     this.sizeDistributionRevision++;
     this.pointsCache = { xArr: new Float64Array(0), yArr: new Float64Array(0), length: 0 };
     this.pointSizes = new Float32Array(0);
-    this.transparentFlags = undefined;
+    this.pointColors = new Uint32Array(0);
     this.maxPointSize = 0;
     this.repository = await createParquetReader();
     if (typeof source === 'string') {
@@ -284,20 +285,17 @@ export class DataLayer {
       const packed = this.pointPacker.pack(data, needsSpatialIndex ? undefined : this.pointsCache);
       if (this.pointSizes.length !== data.rowCount) {
         this.pointSizes = new Float32Array(data.rowCount);
+        this.pointColors = new Uint32Array(data.rowCount);
       }
       const { buffer, byteOffset, length } = packed.instanceData;
       const words = new Uint32Array(buffer, byteOffset, length);
-      this.transparentFlags = undefined;
       this.maxPointSize = 0;
       for (let index = 0; index < data.rowCount; index++) {
         // 詰め替え後の f32 を使い、元の SQL 列と GPU の丸めの違いを持ち込まない。
         const size = packed.instanceData[index * 4 + 3];
         this.pointSizes[index] = Number.isFinite(size) ? size : 0;
         this.maxPointSize = Math.max(this.maxPointSize, Math.abs(this.pointSizes[index]));
-        if (words[index * 4 + 2] >>> 24 === 0) {
-          this.transparentFlags ??= new Uint32Array(Math.ceil(data.rowCount / 32));
-          this.transparentFlags[index >>> 5] |= 1 << (index & 31);
-        }
+        this.pointColors[index] = words[index * 4 + 2];
       }
       if (needsSpatialIndex) {
         this.pointsCache = packed.coordinates;
@@ -566,6 +564,33 @@ export class DataLayer {
       .map((id) => ({ id, x: this.pointsCache.xArr[id], y: this.pointsCache.yArr[id] }));
   }
 
+  /** 通常点の LOD とは独立して、フィルターに一致する選択点を描画側に渡す。 */
+  forEachSelectedPoint(
+    { ids, flags }: SelectionMask,
+    visit: (x: number, y: number, size: number, argb: number, fade: number) => void
+  ): void {
+    const { xArr, yArr } = this.pointsCache;
+    const emit = (id: number) => {
+      const fade = pointFilterAlpha(
+        id,
+        this.visibilityFlags,
+        this.filterColumnData,
+        this.gpuFilterRanges
+      );
+      if (fade > 0) visit(xArr[id], yArr[id], this.pointSizes[id], this.pointColors[id], fade);
+    };
+    if (ids) {
+      for (const id of ids) emit(id);
+      return;
+    }
+    // ブラシや大量選択では ID 配列を展開せず、各ワードの立っているビットだけを辿る。
+    for (let i = 0; i < flags.length; i++) {
+      for (let bits = flags[i]; bits; bits &= bits - 1) {
+        emit(i * 32 + 31 - Math.clz32(bits & -bits));
+      }
+    }
+  }
+
   /**
    * 指定位置に当たるフィルター一致点から、選択点を優先して最寄りの ID を返す。
    * 判定は座標とビット列だけで行い、点の属性が必要になったときだけ別途 DuckDB を引く。
@@ -582,10 +607,10 @@ export class DataLayer {
     aspectRatio: number,
     thresholdPixels: number = 10,
     pointSizeScale: number = 1,
-    selection?: PickSelection | null,
+    selection?: SelectionMask | null,
     draw?: ReturnType<GpuLayer['getPickState']>
   ): number | null {
-    if (!this.spatialIndex.isBuilt()) {
+    if (!this.spatialIndex.isBuilt() || draw?.pointAlpha === 0) {
       return null;
     }
 
@@ -624,13 +649,11 @@ export class DataLayer {
 
           // 透明な選択点を先に拾うと、背後の表示点までクリックできなくなる。
           if (selectedOnly && style?.highlightSelected) {
-            if (style.selectedColor.a <= 0) return false;
-          } else if (this.transparentFlags && this.transparentFlags[word] & mask) return false;
-          if (
-            !selectedOnly &&
-            (selection || draw?.forceSelectionActive) &&
-            style?.unselectedAlpha === 0
-          ) {
+            if (!(style.selectedColor.a > 0)) return false;
+          } else if (this.pointColors[index] >>> 24 === 0) return false;
+          // Canvas の選択点には GPU の描画リストも LOD も適用しない。
+          if (selectedOnly) return true;
+          if ((selection || draw?.forceSelectionActive) && style?.unselectedAlpha === 0) {
             if (!draw?.hoverFlags || !(draw.hoverFlags[word] & mask)) return false;
           }
           const filter = draw?.filter;
@@ -650,10 +673,8 @@ export class DataLayer {
 
     // 非選択点の距離で枝刈りすると、その奥に重なる選択点を見落とす。先に選択点だけで探す。
     if (selection) {
-      const multiplier = style?.highlightSelected ? style.selectedSizeScale : 1;
-      const width = style && style.selectedOutlineColor.a > 0 ? style.selectedOutlineWidth : 0;
-      const outline = Number.isFinite(width) && width > 0 ? width * pixelToWorld : 0;
-      const hit = search(true, sizeToWorld * multiplier, outline);
+      const { multiplier, outline } = selectionMetrics(style);
+      const hit = search(true, sizeToWorld * multiplier, outline * pixelToWorld);
       if (hit !== null) return hit;
     }
     return search(false, sizeToWorld, 0);
@@ -747,7 +768,7 @@ export class DataLayer {
     this.sizeDistributionRevision++;
     this.pointsCache = { xArr: new Float64Array(0), yArr: new Float64Array(0), length: 0 };
     this.pointSizes = new Float32Array(0);
-    this.transparentFlags = undefined;
+    this.pointColors = new Uint32Array(0);
     this.maxPointSize = 0;
     if (this.repository) {
       await this.repository.close();
