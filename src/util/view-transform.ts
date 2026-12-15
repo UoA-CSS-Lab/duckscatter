@@ -19,6 +19,25 @@ export function isValidView({ width, height, zoom, panX, panY }: ScatterPlotView
   );
 }
 
+/** ホイール量を CSS px に揃え、ズームの基準点だけを描画バッファーの座標へ変換する。 */
+export function wheelZoom(
+  view: ScatterPlotView,
+  { deltaMode, deltaY, clientX, clientY }: WheelEvent,
+  rect: DOMRect
+) {
+  if (!isValidView(view) || !(rect.width > 0 && rect.height > 0)) return null;
+
+  // 1 行は 16 CSS px、1 ページは表示中のキャンバスの高さとして扱う。
+  const deltaPx = deltaY * (deltaMode === 1 ? 16 : deltaMode === 2 ? rect.height : 1);
+  if (!Number.isFinite(deltaPx) || deltaPx === 0) return null;
+  const x = ((clientX - rect.left) * view.width) / rect.width;
+  const y = ((clientY - rect.top) * view.height) / rect.height;
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+
+  // 同じ移動量なら、細かい入力に分かれても倍率が変わらないようにする。
+  return { zoom: clampZoom(view.zoom * Math.exp(-deltaPx / 200)), x, y };
+}
+
 /** 表示幅に収まり、30 CSS px に最も近い目盛りを 1・2・5 × 10ⁿ から選ぶ。 */
 export function scatterScale(
   { zoom, width, height }: Pick<ScatterPlotView, 'zoom' | 'width' | 'height'>,
