@@ -170,6 +170,16 @@ export interface ScatterPlotView {
   panY: number;
 }
 
+/** 横方向の縮尺と、目盛りに使える座標距離・線長の組。 */
+export interface ScatterPlotScale {
+  /** データ座標の 1 単位に対応する CSS px 数。 */
+  pixelsPerUnit: number;
+  /** 縮尺バーが表すデータ座標上の距離。 */
+  distance: number;
+  /** 縮尺バーの長さ（CSS px）。 */
+  length: number;
+}
+
 /** 画面内一致点の検索・属性キャッシュを無効化する通知。 */
 export interface PointDataChangeEvent {
   /** 並行して開始された更新がひとつでも完了していなければ true。 */

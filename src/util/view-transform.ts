@@ -1,6 +1,36 @@
-import type { BrushBounds, ScatterPlotView } from '../types.js';
+import type { BrushBounds, ScatterPlotScale, ScatterPlotView } from '../types.js';
 
 type ViewTransform = Pick<ScatterPlotView, 'zoom' | 'panX' | 'panY'>;
+
+/** 表示幅に収まり、30 CSS px に最も近い目盛りを 1・2・5 × 10ⁿ から選ぶ。 */
+export function scatterScale(
+  { zoom, width, height }: Pick<ScatterPlotView, 'zoom' | 'width' | 'height'>,
+  cssWidth: number,
+  maxLength = cssWidth
+): ScatterPlotScale | null {
+  if (![zoom, width, height, cssWidth, maxLength].every((n) => Number.isFinite(n) && n > 0)) {
+    return null;
+  }
+
+  // 投影は描画バッファーの高さが基準。横の表示比で物理 px から CSS px に戻す。
+  const pixelsPerUnit = ((zoom * height) / 2) * (cssWidth / width);
+  const available = Math.min(cssWidth, maxLength);
+  const target = Math.min(30, available) / pixelsPerUnit;
+  const exponent = Math.floor(Math.log10(target));
+  let best: ScatterPlotScale | null = null;
+  let error = Infinity;
+  for (const multiple of [1, 2, 5, 10]) {
+    // 乗算による端数がラベルに出ないように、十進表記から直接数値にする。
+    const distance = Number(`${multiple}e${exponent}`);
+    const length = distance * pixelsPerUnit;
+    const difference = Math.abs(Math.log(distance / target));
+    if (length <= available && difference < error) {
+      best = { pixelsPerUnit, distance, length };
+      error = difference;
+    }
+  }
+  return best;
+}
 
 /** クリップ座標の矩形をデータ空間へ戻す。Y 軸はどちらも上向き。 */
 export function worldBounds(view: ViewTransform, aspectRatio: number): BrushBounds {

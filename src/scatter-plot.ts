@@ -15,6 +15,7 @@ import type {
   ScatterPlotUpdatePlan,
   FrameStats,
   ScatterPlotView,
+  ScatterPlotScale,
   ViewportPointQueryResult,
   PointAttributes,
 } from './types.js';
@@ -24,7 +25,7 @@ import { LabelLayer } from './ui/index.js';
 import { EventEmitter } from './event-emitter.js';
 import { createError } from './errors.js';
 import { WebGPUInitializationError } from './renderer/gpu-errors.js';
-import { worldBounds } from './util/view-transform.js';
+import { scatterScale, worldBounds } from './util/view-transform.js';
 
 type ScatterPlotUpdateOptions = Partial<Omit<ScatterPlotOptions, 'enableWebGPU'>>;
 
@@ -557,6 +558,14 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
    */
   getZoom(): number {
     return this.gpuLayer.getZoom();
+  }
+
+  /**
+   * 横方向の縮尺を現在の表示幅から求める。表示幅や描画寸法が無効なら null。
+   * @param maxLength 縮尺バーに使える最大幅（CSS px）。省略時はキャンバスの表示幅。
+   */
+  getScale(maxLength?: number): ScatterPlotScale | null {
+    return scatterScale(this.getViewState(), this.canvas.getBoundingClientRect().width, maxLength);
   }
 
   /**
