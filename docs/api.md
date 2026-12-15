@@ -54,7 +54,7 @@ const arrived = await plot.flyTo({ x: 1.2, y: -0.4, zoom: 4, duration: 800, offs
 
 This places the data point 80 drawing-buffer pixels to the right of center. Offsets use the same axes as `project()`: right and down are positive. Omit `offset` to center the point or `zoom` to pan at the current scale. Zoom stays between 0.01 and 100. The default duration is 800 ms. Use `duration: 0` for an immediate move.
 
-`viewchange` fires as the view changes. The promise resolves to `true` on arrival or `false` if interrupted. A new flight, an immediate pan or zoom, `resetView()`, `cancelFlyTo()`, or `destroy()` stops the previous flight. `cancelFlyTo()` leaves the view where it is.
+`viewchange` fires as the view changes. The promise resolves to `true` on arrival or `false` if interrupted. A new flight, an immediate pan or zoom, `resetView()`, `cancelFlyTo()`, or `destroy()` stops the previous flight. Starting a brush with `setBrushActive(true)`, `brushSelect()`, or `brushSelectScreenRect()` also stops the flight at the current view.
 
 ### Convert coordinates
 
@@ -183,7 +183,9 @@ Brushing uses the same style. Clearing hover leaves the selection intact. Points
 
 Register `interaction.onPointHover` or `interaction.onLabelHover` to update a tooltip or list when hover changes. To control hover from that list or another view, use the methods below.
 
-Pointer hover and clicks use the same hit test. Labels take precedence. Points excluded by filters, viewport culling, or LOD are not candidates. Neither are fully transparent or zero-size points. Among the remaining points under the pointer, the nearest selected point wins, even if an unselected point is closer. If no selected point is hit, the nearest matching point wins. The hit radius includes selection scaling and the outline, with a minimum of 10 drawing-buffer pixels.
+Pointer hover and clicks use the same hit test. Labels take precedence. Points excluded by filters, viewport culling, or LOD are not candidates. Neither are fully transparent or zero-size points. Among the remaining points under the pointer, the nearest selected point wins, even if an unselected point is closer. If no selected point is hit, the nearest matching point wins.
+
+The hit radius includes selection scaling and the outline, with a minimum of 10 drawing-buffer pixels. At the canvas edge, the point or its outline must overlap the canvas. The extra hit area alone does not count.
 
 ```typescript
 plot.on('pointclick', ({ pointId, event }) => {

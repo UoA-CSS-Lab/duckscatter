@@ -11,7 +11,7 @@ import type { DataLayer } from '../data/data-layer.js';
 import { getPointColor, getPointSize } from '../util/point.js';
 import { expandLabelBounds, LabelCollisionIndex } from './label-collision.js';
 import type { LabelBounds } from './label-collision.js';
-import { worldToScreen } from '../util/view-transform.js';
+import { clientToBuffer, worldToScreen } from '../util/view-transform.js';
 import { MouseGesture } from './mouse-gesture.js';
 
 /** 描画するラベルの既定の最大数（クラスタサイズ順 上位 N 件）。俯瞰時の描画負荷の上限。 */
@@ -220,10 +220,6 @@ export class LabelLayer {
     this.labelCanvas.height = this.canvas.height;
     this.labelCanvas.style.position = 'absolute';
     this.labelCanvas.style.pointerEvents = 'none';
-    this.labelCanvas.style.top = '0';
-    this.labelCanvas.style.left = '0';
-    this.labelCanvas.style.width = this.canvas.style.width || `${this.canvas.width}px`;
-    this.labelCanvas.style.height = this.canvas.style.height || `${this.canvas.height}px`;
 
     const parent = this.canvas.parentElement;
     if (parent) {
@@ -231,15 +227,32 @@ export class LabelLayer {
         parent.style.position = 'relative';
       }
 
-      this.labelCanvas.style.top = `${this.canvas.offsetTop}px`;
-      this.labelCanvas.style.left = `${this.canvas.offsetLeft}px`;
-
+      this.syncLabelLayout();
       parent.appendChild(this.labelCanvas);
+      // メディアクエリーなどで描画バッファーを変えずに表示寸法だけが変わる場合にも追従する。
+      if (typeof ResizeObserver !== 'undefined') {
+        const observer = new ResizeObserver(() => this.syncLabelLayout());
+        observer.observe(this.canvas);
+        this.listeners.signal.addEventListener('abort', () => observer.disconnect());
+      }
     }
 
     this.labelContext = this.labelCanvas.getContext('2d')!;
 
     this.setupEventListeners();
+  }
+
+  /** インライン指定だけでなく、スタイルシートを適用した後の寸法を使う。 */
+  private syncLabelLayout(): void {
+    const css = getComputedStyle(this.canvas);
+    const { style } = this.labelCanvas;
+    style.top = `${this.canvas.offsetTop}px`;
+    style.left = `${this.canvas.offsetLeft}px`;
+    style.width = css.width;
+    style.height = css.height;
+    style.transform = css.transform;
+    style.transformOrigin = css.transformOrigin;
+    style.scale = css.scale;
   }
 
   /**
@@ -623,7 +636,9 @@ export class LabelLayer {
     // click は転送せず、実際に入力を受けたキャンバスで一度だけ処理する。
     const handleClick = (event: MouseEvent) => {
       if (!this.gesture.acceptClick(event)) return;
-      const { x, y } = this.getCanvasPosition(event);
+      const position = this.getCanvasPosition(event);
+      if (!position) return;
+      const { x, y } = position;
       const label = this.getLabelAtPosition(x, y);
       if (label) {
         if (this.onLabelClick) {
@@ -661,13 +676,18 @@ export class LabelLayer {
     }
   }
 
-  /** DOM 座標をラベルキャンバスの物理ピクセルに揃える。 */
-  private getCanvasPosition(event: MouseEvent): { x: number; y: number } {
-    const rect = this.labelCanvas.getBoundingClientRect();
-    return {
-      x: (event.clientX - rect.left) * (this.labelCanvas.width / rect.width),
-      y: (event.clientY - rect.top) * (this.labelCanvas.height / rect.height),
-    };
+  /** 入力元にかかわらず、点を実際に表示しているキャンバスを基準にする。 */
+  private getCanvasPosition({ clientX, clientY }: MouseEvent) {
+    const rect = this.canvas.getBoundingClientRect();
+    if (
+      clientX < rect.left ||
+      clientX > rect.right ||
+      clientY < rect.top ||
+      clientY > rect.bottom
+    ) {
+      return null;
+    }
+    return clientToBuffer(this.canvas, rect, clientX, clientY);
   }
 
   private handlePointerMove(e: MouseEvent): void {
@@ -686,7 +706,12 @@ export class LabelLayer {
       }
       return;
     }
-    const { x, y } = this.getCanvasPosition(e);
+    const position = this.getCanvasPosition(e);
+    if (!position) {
+      this.clearPointerHover();
+      return;
+    }
+    const { x, y } = position;
     const labelAtPosition = this.getLabelAtPosition(x, y);
     const hit = labelAtPosition ? null : this.pickPoint(x, y);
     if (hit instanceof Promise) {
@@ -827,11 +852,10 @@ export class LabelLayer {
    * @param height 新しい高さ
    */
   resize(width: number, height: number): void {
-    this.labelCanvas.width = width;
-    this.labelCanvas.height = height;
-    this.labelCanvas.style.width = this.canvas.style.width;
-    this.labelCanvas.style.height = this.canvas.style.height;
-    // width/height の代入でキャンバスはクリアされるので再描画する（dirty-check は cw/ch 変化で通る）。
+    // 同じ寸法を再代入するとラベルだけが消え、描画の変更検知にもかからない。
+    if (this.labelCanvas.width !== width) this.labelCanvas.width = width;
+    if (this.labelCanvas.height !== height) this.labelCanvas.height = height;
+    this.syncLabelLayout();
     this.render();
   }
 

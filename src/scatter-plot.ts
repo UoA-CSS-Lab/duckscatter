@@ -565,7 +565,7 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
    */
   resize(width: number, height: number): void {
     this.gpuLayer.resize(width, height);
-    this.labelLayer.resize(width, height);
+    this.labelLayer.resize(this.canvas.width, this.canvas.height);
     this.render();
   }
 
@@ -1062,6 +1062,7 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
    * @param options 合成モード（既定 'replace'）/ 対象集合（既定 'filtered-data'）
    */
   brushSelect(bounds: BrushBounds, options?: BrushOptions): void {
+    this.cancelFlyTo();
     this.labelLayer.gesture.cancel();
     this.gpuLayer.brushSelect(bounds, options);
     this.render();
@@ -1073,6 +1074,7 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
    * @param options 合成モード / 対象集合
    */
   brushSelectScreenRect(rect: ScreenBrushRect, options?: BrushOptions): void {
+    this.cancelFlyTo();
     this.labelLayer.gesture.cancel();
     this.gpuLayer.brushSelectScreenRect(rect, options);
     this.render();
@@ -1130,6 +1132,8 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
    * @param active true で選択 dim を強制
    */
   setBrushActive(active: boolean): void {
+    // 矩形を確定する前に視点を固定する。終了通知では新しい移動を止めない。
+    if (active) this.cancelFlyTo();
     this.labelLayer.gesture.setBrushActive(active);
     this.gpuLayer.setBrushActive(active);
     this.render();
