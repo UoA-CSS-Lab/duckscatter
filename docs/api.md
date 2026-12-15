@@ -19,6 +19,7 @@ Pass a `canvas`, one Parquet source (`dataUrl` or `dataFile`), and a `data` obje
 | Draw and resize | `render()`, `resize(width, height)` |
 | Zoom | `setZoom(zoom)`, `getZoom()`, `zoomIn()`, `zoomOut()`, `zoomToPoint(zoom, screenX, screenY)` |
 | Move or reset the view | `setPan(x, y)`, `getPan()`, `pan(dx, dy)`, `resetView()` |
+| [Convert coordinates](#convert-coordinates) | `project(x, y)`, `unproject(screenX, screenY)` |
 | Horizontal scale | `plot.getScale(maxLength?)` returns `pixelsPerUnit`, a suggested `distance` in data units, and its `length` in CSS pixels. `maxLength` caps the bar in CSS pixels. Returns `null` for invalid dimensions. |
 | Change point opacity or scale | `setPointAlpha(alpha)`, `getPointAlpha()`, `setPointSizeScale(scale)`, `getPointSizeScale()` |
 | Change options or release resources | `await plot.update(options)`, `await plot.destroy()` |
@@ -31,6 +32,35 @@ Pass a `canvas`, one Parquet source (`dataUrl` or `dataFile`), and a `data` obje
 | `gpu.pointAlpha`, `gpu.pointSizeScale` | Global opacity from 0 to 1 and global size multiplier. Both default to 1. |
 | `gpu.targetRenderTimeMs` | Target GPU processing time for filtering and drawing points. Defaults to `1000 / 60` ms. |
 | `gpu.selection` | Selection colors and size scaling. See [Select points](#select-points). |
+
+### Convert coordinates
+
+`plot.project(x, y)` maps data coordinates to drawing-buffer pixels. `plot.unproject(screenX, screenY)` reverses the mapping. In data space, +x points right and +y points up. With no pan, the data origin is at the canvas center. The buffer runs from `(0, 0)` at the top left to `(canvas.width, canvas.height)` at the bottom right, with +y pointing down.
+
+Both methods return `{ x, y }` without rounding or clipping, even outside the canvas. They return `null` for a zero-sized buffer, an invalid view, or nonfinite coordinates. Neither method redraws the plot or queries DuckDB.
+
+For a canvas without borders or padding, use its displayed size to convert between buffer pixels and CSS pixels. Recalculate after a resize or `viewchange`.
+
+```typescript
+function annotationPosition(x: number, y: number) {
+  const point = plot.project(x, y);
+  const rect = canvas.getBoundingClientRect();
+  if (!point || !rect.width || !rect.height) return null;
+  return {
+    left: `${(point.x * rect.width) / canvas.width}px`,
+    top: `${(point.y * rect.height) / canvas.height}px`,
+  };
+}
+
+function dataAtPointer(event: PointerEvent) {
+  const bounds = canvas.getBoundingClientRect();
+  if (!bounds.width || !bounds.height) return null;
+  return plot.unproject(
+    ((event.clientX - bounds.left) * canvas.width) / bounds.width,
+    ((event.clientY - bounds.top) * canvas.height) / bounds.height
+  );
+}
+```
 
 ## SQL and GPU filters
 
@@ -129,7 +159,7 @@ Call `getPointsInViewport(limit = 10)` to find filter matches whose centers are 
 
 Fetch the candidates' source attributes, current `__size__`, and current `__color__` with `getPointsByIds(ids)`. Use `__point_id__` to match results to point hover events. The method skips missing IDs and skips the query if the list is empty.
 
-To place the cards, read the physical canvas size, zoom, and pan from `getViewState()`.
+To place a card, [project its coordinates](#convert-coordinates). `getViewState()` returns the buffer dimensions, zoom, and pan.
 
 | Event | What to do |
 | --- | --- |

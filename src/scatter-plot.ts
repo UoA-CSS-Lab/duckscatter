@@ -25,7 +25,13 @@ import { LabelLayer } from './ui/index.js';
 import { EventEmitter } from './event-emitter.js';
 import { createError } from './errors.js';
 import { WebGPUInitializationError } from './renderer/gpu-errors.js';
-import { scatterScale, worldBounds } from './util/view-transform.js';
+import {
+  isValidView,
+  projectPoint,
+  scatterScale,
+  unprojectPoint,
+  worldBounds,
+} from './util/view-transform.js';
 
 type ScatterPlotUpdateOptions = Partial<Omit<ScatterPlotOptions, 'enableWebGPU'>>;
 
@@ -638,6 +644,22 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
   }
 
   /**
+   * データ座標（右・上が正）を描画バッファーのピクセル（左上原点、右・下が正）に変換する。
+   * 画面外の座標もそのまま返す。幅か高さが 0 の場合や、変換結果が非有限の場合は null。
+   */
+  project(x: number, y: number): { x: number; y: number } | null {
+    return projectPoint(this.getViewState(), x, y);
+  }
+
+  /**
+   * 描画バッファーのピクセル（CSS px ではない）を現在のビューでデータ座標に戻す。
+   * 画面外も変換する。幅か高さが 0 の場合や、変換結果が非有限の場合は null。
+   */
+  unproject(screenX: number, screenY: number): { x: number; y: number } | null {
+    return unprojectPoint(this.getViewState(), screenX, screenY);
+  }
+
+  /**
    * 中心座標が画面内にあるフィルター一致点を、LOD 前の集合から同期的に取得する。
    * 上限 + 1 件で探索を打ち切る。上限超過時は候補を返さず、正確な全件数も数えない。
    * GPU の余白や点の半径、alpha、選択状態は判定に含めない。
@@ -647,16 +669,7 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
       throw new RangeError('The viewport point limit must be a non-negative safe integer.');
     }
     const view = this.getViewState();
-    if (
-      !this.pointDataReady ||
-      this.pointDataPending > 0 ||
-      view.width <= 0 ||
-      view.height <= 0 ||
-      !Number.isFinite(view.zoom) ||
-      view.zoom <= 0 ||
-      !Number.isFinite(view.panX) ||
-      !Number.isFinite(view.panY)
-    ) {
+    if (!this.pointDataReady || this.pointDataPending > 0 || !isValidView(view)) {
       return { points: [], limitExceeded: false, ready: false };
     }
     const points = this.dataLayer.findPointsInBounds(
