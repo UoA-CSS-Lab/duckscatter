@@ -1,25 +1,12 @@
-import { useRef, useEffect, useCallback, useState } from 'react';
+import { useRef, useEffect, useCallback } from 'react';
 import { useScatterPlot } from '../context/ScatterPlotContext';
 import { wheelZoom } from '../utils/wheelZoom';
 import { HoverInfoDisplay } from './HoverInfoDisplay';
 import { ScaleBar } from './ScaleBar';
 
-// 選択範囲の表示と確定には、同じキャンバス内の CSS 座標を使う。
-function brushBounds(start: MouseEvent, end: MouseEvent, rect: DOMRect) {
-  const x = (e: MouseEvent) => Math.max(0, Math.min(rect.width, e.clientX - rect.left));
-  const y = (e: MouseEvent) => Math.max(0, Math.min(rect.height, e.clientY - rect.top));
-  return {
-    left: Math.min(x(start), x(end)),
-    top: Math.min(y(start), y(end)),
-    width: Math.abs(x(end) - x(start)),
-    height: Math.abs(y(end) - y(start)),
-  };
-}
-
 export function ScatterPlotCanvas() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
-  const [brush, setBrush] = useState<ReturnType<typeof brushBounds> | null>(null);
   const { initializePlot, plot, state } = useScatterPlot();
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -65,30 +52,22 @@ export function ScatterPlotCanvas() {
     return () => container.removeEventListener('wheel', handleWheel);
   }, [plot]);
 
-  // 押した時点の Shift キーでブラシとパンを区別し、操作途中では切り替えない。
+  // ドラッグによるパン。pan() 内部で描画されるので、同じ位置を二重に描かない。
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || !plot) return;
-    let lastMouse: MouseEvent | null = null;
-    let brushStart: MouseEvent | null = null;
+    let lastMouse: { x: number; y: number } | null = null;
 
     const handleMouseDown = (e: MouseEvent) => {
-      if (e.button !== 0) return;
-      e.preventDefault();
-      if (e.shiftKey) brushStart = e;
-      else lastMouse = e;
-      canvas.style.cursor = brushStart ? 'crosshair' : 'grabbing';
+      lastMouse = { x: e.clientX, y: e.clientY };
+      canvas.style.cursor = 'grabbing';
     };
 
     const handleMouseMove = (e: MouseEvent) => {
-      if (brushStart) {
-        setBrush(brushBounds(brushStart, e, canvas.getBoundingClientRect()));
-        return;
-      }
       if (!lastMouse) return;
-      const dx = e.clientX - lastMouse.clientX;
-      const dy = e.clientY - lastMouse.clientY;
-      lastMouse = e;
+      const dx = e.clientX - lastMouse.x;
+      const dy = e.clientY - lastMouse.y;
+      lastMouse = { x: e.clientX, y: e.clientY };
       if (dx === 0 && dy === 0) return;
 
       const rect = canvas.getBoundingClientRect();
@@ -99,54 +78,26 @@ export function ScatterPlotCanvas() {
       plot.pan(clipDx, clipDy);
     };
 
-    const cancelDrag = () => {
-      brushStart = null;
-      setBrush(null);
+    const handleMouseUp = () => {
       lastMouse = null;
       canvas.style.cursor = 'grab';
-    };
-
-    const handleMouseUp = (e: MouseEvent) => {
-      if (e.button !== 0) return;
-      if (brushStart) {
-        const rect = canvas.getBoundingClientRect();
-        const { left, top, width, height } = brushBounds(brushStart, e, rect);
-        // toggle をドラッグ中に繰り返さず、マウスを離したときだけ選択を反転する。
-        if (width > 0 && height > 0) {
-          const sx = canvas.width / rect.width;
-          const sy = canvas.height / rect.height;
-          plot.brushSelectScreenRect(
-            { x0: left * sx, y0: top * sy, x1: (left + width) * sx, y1: (top + height) * sy },
-            { mode: 'toggle' }
-          );
-        }
-      }
-      cancelDrag();
     };
 
     canvas.addEventListener('mousedown', handleMouseDown);
     window.addEventListener('mousemove', handleMouseMove);
     window.addEventListener('mouseup', handleMouseUp);
-    window.addEventListener('blur', cancelDrag);
     canvas.style.cursor = 'grab';
 
     return () => {
       canvas.removeEventListener('mousedown', handleMouseDown);
       window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('mouseup', handleMouseUp);
-      window.removeEventListener('blur', cancelDrag);
     };
   }, [plot]);
 
   return (
     <div ref={containerRef} className="absolute inset-0">
       <canvas ref={canvasRef} className="block w-full h-full" />
-      {brush && (
-        <div
-          className="pointer-events-none absolute z-10 border border-blue-700 bg-blue-500/10"
-          style={brush}
-        />
-      )}
       {plot && <ScaleBar plot={plot} canvasRef={canvasRef} />}
       <HoverInfoDisplay containerRef={containerRef} />
       {state.isLoading && (

@@ -1,6 +1,5 @@
 import { PointAlphaSlider } from './PointAlphaSlider';
 import { PointSizeScaleSlider } from './PointSizeScaleSlider';
-import { SelectionControls } from './SelectionControls';
 import { LabelFontSizeSlider } from './LabelFontSizeSlider';
 import { ColorExpressionInput } from './ColorExpressionInput';
 import { SearchBox } from './SearchBox';
@@ -19,7 +18,6 @@ export function ControlPanel() {
       </div>
       <PointAlphaSlider />
       <PointSizeScaleSlider />
-      <SelectionControls />
       <LabelFontSizeSlider />
       <TimeFilterSlider />
       <ColorExpressionInput />

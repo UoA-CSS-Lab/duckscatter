@@ -102,15 +102,6 @@ export function PointList() {
       {/* ページ切り替え */}
       <div className="flex items-center justify-between text-xs">
         <button
-          disabled={!current?.points.length}
-          onClick={() => {
-            if (current) plot?.setSelectedPointIds(current.points.map((point) => point.id));
-          }}
-          className="px-2 py-1 bg-zinc-200 rounded hover:bg-zinc-300 disabled:opacity-50"
-        >
-          Select page
-        </button>
-        <button
           onClick={handlePrev}
           disabled={page === 0}
           className="px-2 py-1 bg-zinc-100 rounded hover:bg-zinc-200 disabled:opacity-50 disabled:cursor-not-allowed"
