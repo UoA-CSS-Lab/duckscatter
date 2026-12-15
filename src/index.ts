@@ -25,6 +25,7 @@ export type {
   PointAttributes,
   ViewportPointQueryResult,
   ScatterPlotView,
+  FlyToOptions,
   ScatterPlotScale,
   PointDataChangeEvent,
   BrushOptions,
