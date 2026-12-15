@@ -2,6 +2,18 @@ import type { BrushBounds, ScatterPlotScale, ScatterPlotView } from '../types.js
 
 type ViewTransform = Pick<ScatterPlotView, 'zoom' | 'panX' | 'panY'>;
 
+/** 表示範囲と座標変換の双方で、逆変換できないビューを除く。 */
+export function isValidView({ width, height, zoom, panX, panY }: ScatterPlotView): boolean {
+  return (
+    width > 0 &&
+    height > 0 &&
+    Number.isFinite(zoom) &&
+    zoom > 0 &&
+    Number.isFinite(panX) &&
+    Number.isFinite(panY)
+  );
+}
+
 /** 表示幅に収まり、30 CSS px に最も近い目盛りを 1・2・5 × 10ⁿ から選ぶ。 */
 export function scatterScale(
   { zoom, width, height }: Pick<ScatterPlotView, 'zoom' | 'width' | 'height'>,
@@ -73,4 +85,19 @@ export function worldToScreen(
     x: (clipX + 1) * 0.5 * width,
     y: (1 - clipY) * 0.5 * height,
   };
+}
+
+/** ラベルと同じ投影を使う。画面外でも座標は切り詰めない。 */
+export function projectPoint(view: ScatterPlotView, x: number, y: number) {
+  if (!isValidView(view)) return null;
+  const { width, height, zoom, panX, panY } = view;
+  const point = worldToScreen(x, y, width, height, zoom, panX, panY);
+  return Number.isFinite(point.x) && Number.isFinite(point.y) ? point : null;
+}
+
+/** ホバーと同じ逆変換を使い、入力や演算結果が非有限なら座標を返さない。 */
+export function unprojectPoint(view: ScatterPlotView, screenX: number, screenY: number) {
+  if (!isValidView(view)) return null;
+  const point = screenToWorld(screenX, screenY, view);
+  return Number.isFinite(point.x) && Number.isFinite(point.y) ? point : null;
 }
