@@ -112,6 +112,13 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
       onLabelClick: options.labels?.onClick,
       pickPoint: (x, y) => this.pickPoint(x, y),
       onPointClick: (pointId, event) => this.emit('pointclick', { pointId, event }),
+      onPan: (dx, dy, start) => {
+        if (start) {
+          this.cancelFlyTo();
+          this.emit('interactionstart', { type: 'dragPan', event: start });
+        }
+        if (!this.destroyed) this.pan(dx, dy);
+      },
       onPointHover: options.interaction?.onPointHover,
       onLabelHover: options.interaction?.onLabelHover,
       hoverOutlineOptions: options.labels?.hoverOutlineOptions,
@@ -133,6 +140,7 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
     this.currentGpuWhereConditions = options.data.gpuWhereConditions ?? [];
     this.initialFilteredPointDisplayMode = options.data.filteredPointDisplayMode;
     if (options.interaction?.wheelZoom) this.setWheelZoom(true);
+    if (options.interaction?.dragPan) this.labelLayer.gesture.setDragPan(true);
   }
 
   /**
@@ -497,6 +505,9 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
       if (options.interaction.wheelZoom !== undefined) {
         this.setWheelZoom(options.interaction.wheelZoom);
       }
+      if (options.interaction.dragPan !== undefined && !this.destroyed) {
+        this.labelLayer.gesture.setDragPan(options.interaction.dragPan);
+      }
       this.labelLayer.updateOptions({
         onPointHover: options.interaction?.onPointHover,
         onLabelHover: options.interaction.onLabelHover,
@@ -574,7 +585,11 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
     if (!target) return;
     // 上下限でもページの縦スクロールには切り替えず、余分な再描画だけを省く。
     event.preventDefault();
-    if (target.zoom !== view.zoom) this.zoomToPoint(target.zoom, target.x, target.y);
+    this.cancelFlyTo();
+    this.emit('interactionstart', { type: 'wheelZoom', event });
+    if (!this.destroyed && target.zoom !== view.zoom) {
+      this.zoomToPoint(target.zoom, target.x, target.y);
+    }
   };
 
   /**
@@ -1041,7 +1056,7 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
    * @param options 合成モード（既定 'replace'）/ 対象集合（既定 'filtered-data'）
    */
   brushSelect(bounds: BrushBounds, options?: BrushOptions): void {
-    this.labelLayer.cancelPointClick();
+    this.labelLayer.gesture.cancel();
     this.gpuLayer.brushSelect(bounds, options);
     this.render();
   }
@@ -1052,7 +1067,7 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
    * @param options 合成モード / 対象集合
    */
   brushSelectScreenRect(rect: ScreenBrushRect, options?: BrushOptions): void {
-    this.labelLayer.cancelPointClick();
+    this.labelLayer.gesture.cancel();
     this.gpuLayer.brushSelectScreenRect(rect, options);
     this.render();
   }
@@ -1109,7 +1124,7 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
    * @param active true で選択 dim を強制
    */
   setBrushActive(active: boolean): void {
-    if (active) this.labelLayer.cancelPointClick();
+    this.labelLayer.gesture.setBrushActive(active);
     this.gpuLayer.setBrushActive(active);
     this.render();
   }

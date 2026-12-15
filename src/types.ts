@@ -378,6 +378,8 @@ export interface MutedLabelStyle {
 export interface InteractionOptions {
   /** ホイールの移動量に応じてポインター位置を中心にズームする（既定 false）。 */
   wheelZoom?: boolean;
+  /** 主ボタンのドラッグでパンする（既定 false）。 */
+  dragPan?: boolean;
   /** ポイントがホバーされた時に発火するコールバック */
   onPointHover?: PointHoverCallback;
   /** ラベルがホバーされた時に発火するコールバック */
@@ -493,6 +495,9 @@ export interface ScatterPlotError {
 /** ScatterPlot EventEmitter用のイベントマップ */
 export interface ScatterPlotEventMap {
   error: ScatterPlotError;
+  /** 標準操作が自動移動を止めた直後、視点を変える前に通知する。 */
+  interactionstart:
+    { type: 'wheelZoom'; event: WheelEvent } | { type: 'dragPan'; event: MouseEvent };
   /** 主ボタンでクリックした点。複数の点に当たる場合はホバーと同じく選択点を優先する。 */
   pointclick: { pointId: number; event: MouseEvent };
   /** パン・ズーム・キャンバスサイズが変わった直後。描画ごとには発火しない。 */

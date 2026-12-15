@@ -12,6 +12,7 @@ import { getPointColor, getPointSize } from '../util/point.js';
 import { expandLabelBounds, LabelCollisionIndex } from './label-collision.js';
 import type { LabelBounds } from './label-collision.js';
 import { worldToScreen } from '../util/view-transform.js';
+import { MouseGesture } from './mouse-gesture.js';
 
 /** 描画するラベルの既定の最大数（クラスタサイズ順 上位 N 件）。俯瞰時の描画負荷の上限。 */
 const DEFAULT_MAX_RENDERED_LABELS = 150;
@@ -49,6 +50,8 @@ export interface LabelLayerOptions {
   /** 点の判定は通常同期。GPU ブラシ直後のみ選択ビット列の準備を待つ。 */
   pickPoint: (x: number, y: number) => number | null | Promise<number | null>;
   onPointClick: (pointId: number, event: MouseEvent) => void;
+  /** クリップ座標でのパン量。ドラッグの最初の移動時のみ入力イベントも渡す。 */
+  onPan: (dx: number, dy: number, start?: MouseEvent) => void;
   /** ポイントホバー時のコールバック */
   onPointHover?: PointHoverCallback;
   /** ラベルホバー時のコールバック */
@@ -133,7 +136,7 @@ export class LabelLayer {
   private onLabelClick?: (label: Label, event: MouseEvent) => void;
   private readonly pickPoint: LabelLayerOptions['pickPoint'];
   private readonly onPointClick: LabelLayerOptions['onPointClick'];
-  private press: { x: number; y: number; cancelled: boolean } | null = null;
+  readonly gesture: MouseGesture;
   /** 選択結果待ちの間にマウスが移動したら、古い位置をホバーに戻さない。 */
   private pointerSeq = 0;
   /** 描画されたラベルのバウンディングボックス配列 */
@@ -180,6 +183,7 @@ export class LabelLayer {
    */
   constructor(options: LabelLayerOptions) {
     this.canvas = options.canvas;
+    this.gesture = new MouseGesture(this.canvas, options.onPan);
     this.minLabelDistance = options.minLabelDistance ?? this.minLabelDistance;
     this.labelFontSize = options.labelFontSize ?? this.labelFontSize;
     this.pointSizeScale = options.pointSizeScale ?? this.pointSizeScale;
@@ -595,7 +599,7 @@ export class LabelLayer {
     parent.addEventListener(
       'mouseleave',
       () => {
-        this.cancelPointClick();
+        this.gesture.suppressClick();
         this.clearPointerHover();
       },
       { signal }
@@ -611,19 +615,14 @@ export class LabelLayer {
         passive: true,
       }
     );
-    // マウスを元の位置まで戻して離しても、途中で 4 CSS px 以上動けばドラッグとする。
-    parent.addEventListener(
-      'mousedown',
-      (e) => {
-        if (e.button !== 0 || (e.target !== this.canvas && e.target !== labelCanvas)) return;
-        this.press = { x: e.clientX, y: e.clientY, cancelled: false };
-      },
-      { signal, capture: true }
-    );
+    // ラベル上の押下は下で転送するので、開始を受け取るのは点のキャンバスだけにする。
+    this.canvas.addEventListener('mousedown', (event) => this.gesture.begin(event), {
+      signal,
+      capture: true,
+    });
     // click は転送せず、実際に入力を受けたキャンバスで一度だけ処理する。
     const handleClick = (event: MouseEvent) => {
-      const cancelled = this.press?.cancelled || this.movedFromPress(event);
-      this.press = null;
+      if (!this.gesture.acceptClick(event)) return;
       const { x, y } = this.getCanvasPosition(event);
       const label = this.getLabelAtPosition(x, y);
       if (label) {
@@ -633,7 +632,6 @@ export class LabelLayer {
         }
         return;
       }
-      if (event.button !== 0 || cancelled || event.defaultPrevented) return;
       const hit = this.pickPoint(x, y);
       const notify = (id: number | null) => {
         if (!signal.aborted && id !== null) this.onPointClick(id, event);
@@ -672,22 +670,12 @@ export class LabelLayer {
     };
   }
 
-  private movedFromPress(e: MouseEvent): boolean {
-    if (!this.press) return false;
-    return Math.hypot(e.clientX - this.press.x, e.clientY - this.press.y) >= 4;
-  }
-
-  /** ブラシを確定したときにブラウザーが続けて発行する click を除外する。 */
-  cancelPointClick(): void {
-    if (this.press) this.press.cancelled = true;
-  }
-
   private handlePointerMove(e: MouseEvent): void {
     const seq = ++this.pointerSeq;
     // ドラッグ中は移動先の点を次々にホバーしない。処理中の問い合わせも無効化して、
     // 後から届く結果が輪郭やツールチップを表示し直すことを防ぐ。
     if (e.buttons !== 0) {
-      if (this.movedFromPress(e)) this.cancelPointClick();
+      this.gesture.suppressClick(e);
       if (
         this.hoveredLabel !== null ||
         this.hoveredPoint !== null ||
@@ -1007,6 +995,7 @@ export class LabelLayer {
    * リソースを解放してレイヤーを破棄する
    */
   destroy(): void {
+    this.gesture.setDragPan(false);
     this.listeners.abort();
     this.pointerSeq++;
     // 破棄後に到着した問い合わせから描画やホバー通知が再開しないようにする。
