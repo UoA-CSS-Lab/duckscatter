@@ -7,13 +7,13 @@ import type {
   BrushBounds,
   PointPosition,
   PointAttributes,
-  SelectionStyle,
 } from '../types.js';
 import { createError } from '../errors.js';
-import type { AllPointsData, PickSelection } from '../renderer/gpu-layer.js';
+import type { AllPointsData, GpuLayer, PickSelection } from '../renderer/gpu-layer.js';
+import type { RenderFilterCondition } from '../renderer/point-uniforms.js';
 import { SpatialPointIndex } from './spatial-index.js';
 import { PointPacker, type PointCoordinates } from './point-packing.js';
-import { createLodSizeDistribution, type LodSizeDistribution } from './lod.js';
+import { createLodSizeDistribution, passesLod, type LodSizeDistribution } from './lod.js';
 import { GPU_FILTER_COLUMN_COMPONENTS, MAX_GPU_FILTER_COLUMNS } from '../constants.js';
 import { screenToWorld } from '../util/view-transform.js';
 
@@ -91,6 +91,8 @@ export class DataLayer {
   };
   /** GPU に渡したサイズを点 ID 順に保持し、ホバーも同じ半径で判定する。 */
   private pointSizes = new Float32Array(0);
+  /** 元の ARGB が完全に透明な点だけを記録する。選択色で再表示される場合がある。 */
+  private transparentFlags?: Uint32Array;
   /** 大きな点の外周を探索範囲から落とさないための最大半径。 */
   private maxPointSize = 0;
 
@@ -99,7 +101,7 @@ export class DataLayer {
   /** GPUフィルターカラムデータのキャッシュ（最大4値/ポイント） */
   private filterColumnData = new Float32Array(0);
   /** 現在のGPUフィルターレンジ（スライダーで高頻度更新） */
-  private gpuFilterRanges: { columnIndex: number; min: number; max: number }[] = [];
+  private gpuFilterRanges: RenderFilterCondition[] = [];
   /** 空間ポイントインデックス（四分木ベース） */
   private spatialIndex = new SpatialPointIndex();
   /** GPU 用の巡回置換と、チャンクサイズごとの順序表 */
@@ -188,6 +190,7 @@ export class DataLayer {
     this.sizeDistributionRevision++;
     this.pointsCache = { xArr: new Float64Array(0), yArr: new Float64Array(0), length: 0 };
     this.pointSizes = new Float32Array(0);
+    this.transparentFlags = undefined;
     this.maxPointSize = 0;
     this.repository = await createParquetReader();
     if (typeof source === 'string') {
@@ -282,12 +285,19 @@ export class DataLayer {
       if (this.pointSizes.length !== data.rowCount) {
         this.pointSizes = new Float32Array(data.rowCount);
       }
+      const { buffer, byteOffset, length } = packed.instanceData;
+      const words = new Uint32Array(buffer, byteOffset, length);
+      this.transparentFlags = undefined;
       this.maxPointSize = 0;
       for (let index = 0; index < data.rowCount; index++) {
         // 詰め替え後の f32 を使い、元の SQL 列と GPU の丸めの違いを持ち込まない。
-        const size = Math.abs(packed.instanceData[index * 4 + 3]);
+        const size = packed.instanceData[index * 4 + 3];
         this.pointSizes[index] = Number.isFinite(size) ? size : 0;
-        this.maxPointSize = Math.max(this.maxPointSize, this.pointSizes[index]);
+        this.maxPointSize = Math.max(this.maxPointSize, Math.abs(this.pointSizes[index]));
+        if (words[index * 4 + 2] >>> 24 === 0) {
+          this.transparentFlags ??= new Uint32Array(Math.ceil(data.rowCount / 32));
+          this.transparentFlags[index >>> 5] |= 1 << (index & 31);
+        }
       }
       if (needsSpatialIndex) {
         this.pointsCache = packed.coordinates;
@@ -530,8 +540,17 @@ export class DataLayer {
    * GPUフィルターレンジを更新する（findNearestPointで使用）
    * スライダー変更時にO(1)で呼び出される
    */
-  setGpuFilterRanges(ranges: { columnIndex: number; min: number; max: number }[]): void {
-    this.gpuFilterRanges = ranges;
+  setGpuFilterRanges(ranges: RenderFilterCondition[]): void {
+    // 描画と同じく、同一列の最後の指定を f32 の境界で比較する。
+    const columns = new Map<number, RenderFilterCondition>();
+    for (const range of ranges) {
+      columns.set(range.columnIndex, {
+        ...range,
+        min: Math.fround(range.min),
+        max: Math.fround(range.max),
+      });
+    }
+    this.gpuFilterRanges = [...columns.values()];
   }
 
   /** 固定座標と四分木を再利用し、LOD 前の矩形内一致点を取得する。 */
@@ -564,7 +583,7 @@ export class DataLayer {
     thresholdPixels: number = 10,
     pointSizeScale: number = 1,
     selection?: PickSelection | null,
-    style?: Readonly<Required<SelectionStyle>>
+    draw?: ReturnType<GpuLayer['getPickState']>
   ): number | null {
     if (!this.spatialIndex.isBuilt()) {
       return null;
@@ -579,6 +598,7 @@ export class DataLayer {
 
     const pixelToWorld = (2 * aspectRatio) / (canvasWidth * zoom);
     const minimumRadius = thresholdPixels * pixelToWorld;
+    const style = draw?.style;
     // GPU の点半径と同じサイズ倍率・ズーム補正を使う。小さい点には従来の余白を残す。
     const sizeToWorld = pointSizeScale * Math.pow(zoom, 0.3) * pixelToWorld;
     const search = (selectedOnly: boolean, scale: number, outline: number) => {
@@ -591,14 +611,37 @@ export class DataLayer {
         this.filterColumnData,
         this.gpuFilterRanges,
         (index, distanceSq) => {
-          if (selection) {
-            const selected = (selection.flags[index >>> 5] & (1 << (index & 31))) !== 0;
-            if (selected !== selectedOnly) return false;
-          }
+          const word = index >>> 5;
+          const mask = 1 << (index & 31);
+          if (selection && Boolean(selection.flags[word] & mask) !== selectedOnly) return false;
           // 最大サイズは枝の探索範囲にだけ使い、各候補は自分の半径で判定する。
-          const fill = this.pointSizes[index] * scale;
-          const radius = Math.max(minimumRadius, fill > 0 ? fill + outline : 0);
-          return distanceSq < radius * radius;
+          const size = this.pointSizes[index];
+          const fill = Math.abs(size * scale);
+          if (!fill || distanceSq >= Math.max(minimumRadius, fill + outline) ** 2) return false;
+
+          // 透明な選択点を先に拾うと、背後の表示点までクリックできなくなる。
+          if (selectedOnly && style?.highlightSelected) {
+            if (style.selectedColor.a <= 0) return false;
+          } else if (this.transparentFlags && this.transparentFlags[word] & mask) return false;
+          if (
+            !selectedOnly &&
+            (selection || draw?.forceSelectionActive) &&
+            style?.unselectedAlpha === 0
+          ) {
+            if (!draw?.hoverFlags || !(draw.hoverFlags[word] & mask)) return false;
+          }
+          const filter = draw?.filter;
+          if (!filter) return true;
+          const { bounds, lodThreshold, cutoff } = filter;
+          const x = Math.fround(this.pointsCache.xArr[index]);
+          const y = Math.fround(this.pointsCache.yArr[index]);
+          return (
+            x >= Math.fround(bounds.minX) &&
+            x <= Math.fround(bounds.maxX) &&
+            y >= Math.fround(bounds.minY) &&
+            y <= Math.fround(bounds.maxY) &&
+            passesLod(index, size, lodThreshold, cutoff)
+          );
         },
         selectedOnly ? selection?.ids : undefined
       );
@@ -703,6 +746,7 @@ export class DataLayer {
     this.sizeDistributionRevision++;
     this.pointsCache = { xArr: new Float64Array(0), yArr: new Float64Array(0), length: 0 };
     this.pointSizes = new Float32Array(0);
+    this.transparentFlags = undefined;
     this.maxPointSize = 0;
     if (this.repository) {
       await this.repository.close();

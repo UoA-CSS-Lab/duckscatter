@@ -10,6 +10,6 @@ Keep `setPointHover(id)` available for every loaded point. A separate outline ca
 
 ## Difference from the implementation
 
-The current pointer search requires a filter match and skips the LOD check. It can therefore find points omitted by sampling while overlooking gray nonmatching points. Hover by ID already covers all points. To implement the proposal, match hover candidates to both draw sets.
+Pointer hover and clicks already exclude points omitted by LOD and viewport culling. They still require a filter match, so a gray nonmatching point is not a pointer target. Hover by ID already covers all points.
 
 The current outline path also requires visible labels. Consider removing that dependency so an outline can appear with zero labels or with labels hidden. Honor explicit settings that disable the outline.

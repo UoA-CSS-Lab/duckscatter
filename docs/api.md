@@ -183,7 +183,7 @@ Brushing uses the same style. Clearing hover leaves the selection intact. Points
 
 Register `interaction.onPointHover` or `interaction.onLabelHover` to update a tooltip or list when hover changes. To control hover from that list or another view, use the methods below.
 
-Pointer hover and clicks use the same hit test. Labels take precedence. Among points that match the filters and cover the pointer, the nearest selected point wins, even if an unselected point is closer. If no selected point is hit, the nearest matching point wins. The hit radius includes selection scaling and the outline, with a minimum of 10 drawing-buffer pixels.
+Pointer hover and clicks use the same hit test. Labels take precedence. Points excluded by filters, viewport culling, or LOD are not candidates. Neither are fully transparent or zero-size points. Among the remaining points under the pointer, the nearest selected point wins, even if an unselected point is closer. If no selected point is hit, the nearest matching point wins. The hit radius includes selection scaling and the outline, with a minimum of 10 drawing-buffer pixels.
 
 ```typescript
 plot.on('pointclick', ({ pointId, event }) => {

@@ -39,6 +39,7 @@ import {
   encodeRenderPassUniforms,
   encodeRenderUniforms,
   packFilterRanges,
+  type DrawFilter,
   type RenderFilterCondition,
 } from './point-uniforms.js';
 
@@ -158,6 +159,11 @@ export class GpuLayer {
   private visibilityFlagsBuffer: GPUBuffer | null = null;
   /** サイズ境界の二分探索に使う累積件数。点数に比例する LOD 用 GPU バッファは作らない。 */
   private lodSizeDistribution: LodSizeDistribution | undefined;
+  /** 自動 LOD が次のフレームを準備中でも、入力判定は直近の描画に合わせる。 */
+  private pendingFilter?: DrawFilter;
+  private drawnFilter?: DrawFilter;
+  /** 非選択点を完全に透明にしても、ホバーマスクで表示した点は候補に残す。 */
+  private pickHoverFlags?: Uint32Array;
   /** GPU 常駐 selection bitset（1bit/point, brush で atomic 更新） */
   private selectionFlagsBuffer: GPUBuffer | null = null;
   /** null は未選択、undefined は GPU ブラシ更新後でまだ点の判定がない状態。 */
@@ -640,6 +646,7 @@ export class GpuLayer {
     if (!this.context.device) return;
 
     this.pickSelection = null;
+    this.pickHoverFlags = undefined;
     const wordCount = Math.max(1, Math.ceil(totalCount / 32));
 
     this.selectionFlagsBuffer?.destroy();
@@ -985,7 +992,7 @@ export class GpuLayer {
       lodThreshold,
       this.zoom
     );
-    const computeUniformData = encodeFilterUniforms({
+    this.pendingFilter = {
       bounds,
       lodThreshold,
       totalCount: this.totalPointCount,
@@ -993,7 +1000,8 @@ export class GpuLayer {
       whereFilterEnabled: this.whereFilterEnabled,
       filteredDisplayMode: this.filteredPointDisplayMode,
       cutoff,
-    });
+    };
+    const computeUniformData = encodeFilterUniforms(this.pendingFilter);
     queue.writeBuffer(this.computeUniformBuffer, 0, computeUniformData);
   }
 
@@ -1243,6 +1251,7 @@ export class GpuLayer {
       sample?.resolve(commandEncoder);
       const submittedAt = performance.now();
       this.context.device.queue.submit([commandEncoder.finish()]);
+      if (_computeRan) this.drawnFilter = this.pendingFilter;
       submitted = true;
       if (_computeRan) this.needsTimingSample = !sample;
       if (sample) {
@@ -1791,12 +1800,14 @@ export class GpuLayer {
       }
     }
     this.context.device.queue.writeBuffer(this.hoverFlagsBuffer, 0, bitset);
+    this.pickHoverFlags = bitset;
   }
 
   /**
    * hover-mask を全クリアする（selection には影響しない）。
    */
   clearHover(): void {
+    this.pickHoverFlags = undefined;
     if (!this.context.device || !this.hoverFlagsBuffer) return;
     const wordCount = Math.max(1, Math.ceil(this.totalPointCount / 32));
     this.context.device.queue.writeBuffer(this.hoverFlagsBuffer, 0, new Uint32Array(wordCount));
@@ -1947,8 +1958,16 @@ export class GpuLayer {
     return pending;
   }
 
-  getSelectionStyle(): Readonly<Required<SelectionStyle>> {
-    return this.selectionStyle;
+  /** ブラシ結果の読み戻し待ちに視点が変わっても、入力時の描画条件で調べる。 */
+  getPickState() {
+    return {
+      filter: this.drawnFilter,
+      hoverFlags: this.pickHoverFlags,
+      style: this.selectionStyle,
+      pointSizeScale: this.pointSizeScale,
+      pointAlpha: this.pointAlpha,
+      forceSelectionActive: this.forceSelectionActive,
+    };
   }
 
   async getSelectionCount(): Promise<number> {
@@ -2041,6 +2060,8 @@ export class GpuLayer {
   destroy(): void {
     this.disposed = true;
     this.pickSelection = null;
+    this.pickHoverFlags = undefined;
+    this.pendingFilter = this.drawnFilter = undefined;
     this.timingGeneration++;
     this.cancelRefinement();
     this.viewMotion.reset();
