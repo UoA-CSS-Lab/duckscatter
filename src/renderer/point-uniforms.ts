@@ -1,9 +1,10 @@
 import { MAX_GPU_FILTER_COLUMNS } from '../constants.js';
 import type { BrushBounds, FilteredPointDisplayMode, SelectionStyle } from '../types.js';
 import type { LodSizeCutoff } from '../data/lod.js';
+import { selectionMetrics } from '../util/point.js';
 
 /** WGSL の Uniforms、FilterUniforms、BrushUniforms のサイズ（byte）。 */
-export const RENDER_UNIFORM_SIZE = 208;
+export const RENDER_UNIFORM_SIZE = 176;
 export const FILTER_UNIFORM_SIZE = 80;
 export const BRUSH_UNIFORM_SIZE = 80;
 
@@ -67,23 +68,16 @@ export function encodeRenderUniforms(options: RenderUniformOptions): ArrayBuffer
     16
   );
   u[22] = options.filters.fadeEdges;
-  // vec4 の直前の空き 4 バイトに線幅を入れ、既存の各フィールドの位置を保つ。
-  const { selectedOutlineWidth: width, selectedOutlineColor: outline } = options.selection;
-  f[23] = Number.isFinite(width) && width > 0 && outline.a > 0 ? width : 0;
+  f[23] = options.selection.unselectedAlpha;
   f.set(options.filters.min, 24);
   f.set(options.filters.max, 28);
   f.set(options.filters.fadeWidth, 32);
-  const { selectedColor, unselectedAlpha, selectedSizeScale, highlightSelected } =
-    options.selection;
-  f.set([selectedColor.r, selectedColor.g, selectedColor.b, selectedColor.a], 36);
-  f[40] = unselectedAlpha;
-  f[41] = selectedSizeScale;
-  f[42] = highlightSelected ? 1 : 0;
-  f[43] = options.forceSelectionActive ? 1 : 0;
-  u[44] = options.clampReceded ? 2 : 0;
+  // 選択点本体は Canvas で描き、GPU には背景の減衰に必要な設定だけを渡す。
+  f[36] = options.forceSelectionActive ? 1 : 0;
+  u[37] = options.clampReceded ? 2 : 0;
+  u[38] = Number(selectionMetrics(options.selection).outline > 0 && f[23] === 1);
   const rgb = options.recededColor;
-  f.set(rgb ? [rgb[0] / 255, rgb[1] / 255, rgb[2] / 255] : [-1, -1, -1], 45);
-  f.set([outline.r, outline.g, outline.b, outline.a], 48);
+  f.set(rgb ? [rgb[0] / 255, rgb[1] / 255, rgb[2] / 255] : [-1, -1, -1], 39);
   return buffer;
 }
 
@@ -94,7 +88,7 @@ export function encodeRenderPassUniforms(
 ): ArrayBuffer {
   const buffer = main.slice(0);
   const u = new Uint32Array(buffer);
-  u[44] = pass === 'receded' ? 1 : 0;
+  u[37] = pass === 'receded' ? 1 : 0;
   if (pass === 'filtered') {
     new Float32Array(buffer)[21] = 1;
     u[22] = 0;

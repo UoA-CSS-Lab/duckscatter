@@ -349,11 +349,17 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
   }
 
   /**
-   * ラベルを描画し、WebGPU が有効なら点群も描画する。
+   * 通常点は WebGPU、選択点とラベルは前面の Canvas 2D で描画する。
    */
   render(): void {
     if (this.webGPUEnabled) this.gpuLayer.render();
-    this.labelLayer.render();
+    const mask = this.gpuLayer.getSelectionMask();
+    if (mask && !(mask instanceof Promise)) {
+      const { style, pointAlpha, pointSizeScale } = this.gpuLayer.getPickState();
+      this.labelLayer.render({ mask, style, pointAlpha, pointSizeScale });
+    } else {
+      this.labelLayer.render(null);
+    }
     const view = this.getViewState();
     const previous = this.lastView;
     if (
@@ -778,7 +784,7 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
     if (!this.pointDataReady || this.pointDataPending || !isValidView(view) || !draw.pointAlpha) {
       return null;
     }
-    const selection = this.gpuLayer.getPickSelection();
+    const selection = this.gpuLayer.getSelectionMask();
     if (selection instanceof Promise) {
       // 選択結果を待つ間にパンしても、入力を受けた時点の座標と表示条件で判定する。
       return selection.then(() => this.pickPoint(x, y, view, draw));
@@ -1056,16 +1062,20 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
     return this.gpuLayer.getFilteredPointDisplayMode();
   }
 
+  /** 読み戻し前の選択点を消すだけのフレームを挟まず、両レイヤーを一緒に更新する。 */
+  private readonly renderAfterBrush = (current: boolean): void => {
+    if (current && !this.destroyed) this.render();
+  };
+
   /**
-   * データ空間矩形で selection を更新する（GPU 常駐 mask, CPU 読み戻しなし）。
+   * データ空間矩形で selection を更新する。
    * @param bounds データ空間の矩形（順不同で可）
    * @param options 合成モード（既定 'replace'）/ 対象集合（既定 'filtered-data'）
    */
   brushSelect(bounds: BrushBounds, options?: BrushOptions): void {
     this.cancelFlyTo();
     this.labelLayer.gesture.cancel();
-    this.gpuLayer.brushSelect(bounds, options);
-    this.render();
+    void this.gpuLayer.brushSelect(bounds, options)?.then(this.renderAfterBrush);
   }
 
   /**
@@ -1076,8 +1086,7 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
   brushSelectScreenRect(rect: ScreenBrushRect, options?: BrushOptions): void {
     this.cancelFlyTo();
     this.labelLayer.gesture.cancel();
-    this.gpuLayer.brushSelectScreenRect(rect, options);
-    this.render();
+    void this.gpuLayer.brushSelectScreenRect(rect, options)?.then(this.renderAfterBrush);
   }
 
   /**
@@ -1136,6 +1145,8 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
     if (active) this.cancelFlyTo();
     this.labelLayer.gesture.setBrushActive(active);
     this.gpuLayer.setBrushActive(active);
+    // 矩形確定直後の終了通知では、空の選択を一瞬描かずに読み戻し後の描画にまとめる。
+    if (!active && this.gpuLayer.getSelectionMask() instanceof Promise) return;
     this.render();
   }
 

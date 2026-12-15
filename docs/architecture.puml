@@ -88,10 +88,10 @@ geojson -[#B5641C]down-> label_table : When a URL or file is supplied
 geojson -[#B5641C]down-> palette : RGB → ARGB
 geojson -[#B5641C]down-> annotations : Build from features
 palette -[#2464C4,dotted]left-> point_table : Color expression joins by cluster_id
-annotations -[#B5641C]down-> plot : Text and outlines
+annotations -[#B5641C]down-> plot : Selected points, text and outlines
 
 gpu_data -[#7548C2,dotted]down-> brush : Read coordinates and filters
-brush -[#7548C2,dotted]down-> plot : Adjust color, size, and opacity for selection
+brush -[#7548C2,dotted]down-> annotations : Selection mask before LOD
 
 ' Hidden links align tables and indexes in the layout.
 palette -[hidden]right-> label_table

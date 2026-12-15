@@ -9,8 +9,8 @@ The public `ScatterPlot` class coordinates three layers. The calling application
 | Layer | Responsibility | Main implementation |
 | --- | --- | --- |
 | Data | Load Parquet, evaluate SQL, compute drawing attributes, and query points for hover and viewport cards. | [DataLayer](../src/data/data-layer.ts), [ParquetReader](../src/data/repository.ts), [SpatialPointIndex](../src/data/spatial-index.ts) |
-| Point rendering | Manage GPU buffers, apply LOD and filters, and draw selection and hover highlights. | [GpuLayer](../src/renderer/gpu-layer.ts), [WGSL](../src/renderer/shaders.ts) |
-| Annotations and input | Draw Canvas 2D labels and hover outlines and handle pointer input. | [LabelLayer](../src/ui/label-layer.ts) |
+| Point rendering | Apply LOD and filters, compute brush selections, and draw the background point cloud. | [GpuLayer](../src/renderer/gpu-layer.ts), [WGSL](../src/renderer/shaders.ts) |
+| Annotations and input | Draw selected points, labels, and hover outlines on Canvas 2D and handle pointer input. | [LabelLayer](../src/ui/label-layer.ts), [Selection drawing](../src/ui/selection.ts) |
 
 ```mermaid
 flowchart TD
@@ -25,8 +25,10 @@ flowchart TD
     W --> G
     N --> G
     G --> R[Draw points indirectly]
-    S[Selection and hover highlight sets] --> R
+    S[Selection mask] --> R
+    H[Hover highlight set] --> R
     J[GeoJSON labels] --> L[Canvas 2D annotations]
+    S --> L
 ```
 
 ## Loading and point IDs
@@ -84,13 +86,13 @@ With `filteredPointDisplayMode: 'grayed'`, DuckScatter also draws nonmatching po
 
 ## Selection and hover
 
-The GPU holds one selection bit per point. The default brush target is points that meet both SQL and GPU conditions, considered before LOD. The draw path reads the mask directly on the GPU. Call `getSelectionCount()` for an asynchronous count across the full selection. [ADR 0003](adr/0003-selection-independent-of-drawing.md)
+The GPU holds one selection bit per point. The default brush target is points that meet both SQL and GPU conditions, considered before LOD. ID selection supplies the mask directly. After a brush, Canvas drawing and pointer searches share one asynchronous mask readback. A newer selection or a clear invalidates pending results. [ADR 0003](adr/0003-selection-independent-of-drawing.md)
 
-A separate hover highlight mask can brighten a group of points under selection dimming. Single-point hover has its own state and outline layer. Selection and hover appearance use the normal LOD and filter conditions for point drawing. The outline currently requires visible labels and can also be disabled explicitly.
+Canvas 2D draws matching selected points before labels, using cached coordinates, sizes, and ARGB colors. WebGPU skips these points, so their opacity stays the same whether or not they pass LOD. A separate hover highlight mask exempts a group from dimming, but not from LOD. Single-point hover has its own outline.
 
 Replacing the point buffer with a different row count clears the selection and hover highlight masks. For a rebuild with the same row count, DuckScatter keeps the masks, so the caller must preserve the row ID mapping.
 
-Pointer hover and clicks look for the nearest selected hit before searching for an unselected hit. Both searches require a filter match and ignore LOD. A short list of selected IDs can bypass the quadtree. After a GPU brush, the first point hit test reads back the selection mask and reuses it until the next selection change. `setPointHover(id)` can address any point in the loaded dataset. The proposed policy of targeting drawn points, including gray nonmatches, is recorded separately. [ADR 0005](adr/0005-hover-targets.md)
+Pointer hover and clicks look for the nearest selected hit before searching for an unselected hit. Both searches require a filter match. Only the unselected search applies LOD. A short list of selected IDs can bypass the quadtree. `setPointHover(id)` can address any point in the loaded dataset. [ADR 0005](adr/0005-hover-targets.md)
 
 ## Annotations and visual presentation
 

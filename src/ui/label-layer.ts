@@ -13,6 +13,7 @@ import { expandLabelBounds, LabelCollisionIndex } from './label-collision.js';
 import type { LabelBounds } from './label-collision.js';
 import { clientToBuffer, worldToScreen } from '../util/view-transform.js';
 import { MouseGesture } from './mouse-gesture.js';
+import { drawSelectedPoints, type SelectionOverlay } from './selection.js';
 
 /** 描画するラベルの既定の最大数（クラスタサイズ順 上位 N 件）。俯瞰時の描画負荷の上限。 */
 const DEFAULT_MAX_RENDERED_LABELS = 150;
@@ -112,6 +113,7 @@ export class LabelLayer {
     pointSizeScale: NaN,
     cw: -1,
     ch: -1,
+    selection: null as SelectionOverlay | null,
     labels: null as Label[] | null,
     filter: undefined as LabelFilterLambda | undefined,
     unmatched: undefined as number | undefined,
@@ -267,10 +269,8 @@ export class LabelLayer {
     this.panY = panY;
   }
 
-  /**
-   * ラベルを2Dキャンバスに描画する
-   */
-  render(): void {
+  /** ホバーだけを更新するときも、直近の選択点をラベルの下に描き直す。 */
+  render(selection: SelectionOverlay | null = this.rPrev.selection): void {
     // 入力が前回と同一なら再描画しない（GPU render 由来の冗長呼び出しや、点ホバー据え置き時の
     // 全ラベル再レイアウトを避ける）。ラベルキャンバスは render() でしか消去しないので保持される。
     const p = this.rPrev;
@@ -282,6 +282,7 @@ export class LabelLayer {
       p.pointSizeScale === this.pointSizeScale &&
       p.cw === this.labelCanvas.width &&
       p.ch === this.labelCanvas.height &&
+      p.selection === selection &&
       p.labels === this.labels &&
       p.filter === this.filterLambda &&
       p.unmatched === this.unmatchedLabelOpacity &&
@@ -303,6 +304,7 @@ export class LabelLayer {
     p.pointSizeScale = this.pointSizeScale;
     p.cw = this.labelCanvas.width;
     p.ch = this.labelCanvas.height;
+    p.selection = selection;
     p.labels = this.labels;
     p.filter = this.filterLambda;
     p.unmatched = this.unmatchedLabelOpacity;
@@ -317,6 +319,12 @@ export class LabelLayer {
 
     this.labelContext.clearRect(0, 0, this.labelCanvas.width, this.labelCanvas.height);
     this.renderedLabelBounds = [];
+
+    // ラベルを読み込んでいない場合や非表示の場合でも、選択点は描画する。
+    if (selection && this.dataLayer) {
+      const view = { width: p.cw, height: p.ch, zoom: p.zoom, panX: p.panX, panY: p.panY };
+      drawSelectedPoints(this.labelContext, this.dataLayer, view, selection.mask, selection);
+    }
 
     if (this.labels.length === 0) {
       return;
@@ -1021,6 +1029,7 @@ export class LabelLayer {
   destroy(): void {
     this.gesture.setDragPan(false);
     this.listeners.abort();
+    this.rPrev.selection = null;
     this.pointerSeq++;
     // 破棄後に到着した問い合わせから描画やホバー通知が再開しないようにする。
     this.hoverQuerySeq++;
