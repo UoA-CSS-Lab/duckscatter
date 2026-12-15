@@ -19,6 +19,7 @@ Pass a `canvas`, one Parquet source (`dataUrl` or `dataFile`), and a `data` obje
 | Draw and resize | `render()`, `resize(width, height)` |
 | Zoom | `setZoom(zoom)`, `getZoom()`, `zoomIn()`, `zoomOut()`, `zoomToPoint(zoom, screenX, screenY)` |
 | Move or reset the view | `setPan(x, y)`, `getPan()`, `pan(dx, dy)`, `resetView()` |
+| [Animate the view](#animate-the-view) | `flyTo(options)`, `cancelFlyTo()` |
 | [Convert coordinates](#convert-coordinates) | `project(x, y)`, `unproject(screenX, screenY)` |
 | Horizontal scale | `plot.getScale(maxLength?)` returns `pixelsPerUnit`, a suggested `distance` in data units, and its `length` in CSS pixels. `maxLength` caps the bar in CSS pixels. Returns `null` for invalid dimensions. |
 | Change point opacity or scale | `setPointAlpha(alpha)`, `getPointAlpha()`, `setPointSizeScale(scale)`, `getPointSizeScale()` |
@@ -32,6 +33,16 @@ Pass a `canvas`, one Parquet source (`dataUrl` or `dataFile`), and a `data` obje
 | `gpu.pointAlpha`, `gpu.pointSizeScale` | Global opacity from 0 to 1 and global size multiplier. Both default to 1. |
 | `gpu.targetRenderTimeMs` | Target GPU processing time for filtering and drawing points. Defaults to `1000 / 60` ms. |
 | `gpu.selection` | Selection fill, size, outline, and dimming. See [Select points](#select-points). |
+
+### Animate the view
+
+```typescript
+const arrived = await plot.flyTo({ x: 1.2, y: -0.4, zoom: 4, duration: 800, offset: { x: 80, y: 0 } });
+```
+
+This places the data point 80 drawing-buffer pixels to the right of center. Offsets use the same axes as `project()`: right and down are positive. Omit `offset` to center the point or `zoom` to pan at the current scale. Zoom stays between 0.01 and 100. The default duration is 800 ms. Use `duration: 0` for an immediate move.
+
+`viewchange` fires as the view changes. The promise resolves to `true` on arrival or `false` if interrupted. A new flight, an immediate pan or zoom, `resetView()`, `cancelFlyTo()`, or `destroy()` stops the previous flight. `cancelFlyTo()` leaves the view where it is.
 
 ### Convert coordinates
 

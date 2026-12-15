@@ -28,6 +28,7 @@ import type {
 import { AdaptiveLodController, LodViewMotion } from './adaptive-lod.js';
 import { GpuFrameTimer, type GpuFrameSample } from './gpu-frame-timer.js';
 import { getLodSizeCutoff, type LodSizeDistribution } from '../data/lod.js';
+import { clampZoom } from '../util/view-transform.js';
 
 import {
   BRUSH_UNIFORM_SIZE,
@@ -1406,15 +1407,19 @@ export class GpuLayer {
     this.updateUniforms();
   }
 
-  /**
-   * ズームレベルを設定する
-   */
-  setZoom(zoom: number): void {
-    const clampedZoom = Math.max(0.01, Math.min(100, zoom));
-    if (clampedZoom === this.zoom) return;
+  /** 倍率とパンを同じフレームで変更しても、移動の記録と GPU 転送は一度だけ行う。 */
+  setView(zoom: number, panX: number, panY: number): void {
+    const clampedZoom = clampZoom(zoom);
+    if (clampedZoom === this.zoom && panX === this.panX && panY === this.panY) return;
     this.noteViewMotion();
     this.zoom = clampedZoom;
+    this.panX = panX;
+    this.panY = panY;
     this.updateUniforms();
+  }
+
+  setZoom(zoom: number): void {
+    this.setView(zoom, this.panX, this.panY);
   }
 
   /**
@@ -1428,11 +1433,7 @@ export class GpuLayer {
    * パンオフセットを設定する
    */
   setPan(x: number, y: number): void {
-    if (x === this.panX && y === this.panY) return;
-    this.noteViewMotion();
-    this.panX = x;
-    this.panY = y;
-    this.updateUniforms();
+    this.setView(this.zoom, x, y);
   }
 
   /**
@@ -1446,9 +1447,8 @@ export class GpuLayer {
    * 指定した画面座標を中心にズームする
    */
   zoomToPoint(newZoom: number, screenX: number, screenY: number): void {
-    const clampedZoom = Math.max(0.01, Math.min(100, newZoom));
+    const clampedZoom = clampZoom(newZoom);
     if (clampedZoom === this.zoom) return;
-    this.noteViewMotion();
     const aspectRatio = this.canvas.width / this.canvas.height;
 
     const ndcX = (screenX / this.canvas.width) * 2 - 1;
@@ -1457,12 +1457,11 @@ export class GpuLayer {
     const worldXBefore = ((ndcX - this.panX) * aspectRatio) / this.zoom;
     const worldYBefore = (ndcY - this.panY) / this.zoom;
 
-    this.zoom = clampedZoom;
-
-    this.panX = ndcX - (worldXBefore * this.zoom) / aspectRatio;
-    this.panY = ndcY - worldYBefore * this.zoom;
-
-    this.updateUniforms();
+    this.setView(
+      clampedZoom,
+      ndcX - (worldXBefore * clampedZoom) / aspectRatio,
+      ndcY - worldYBefore * clampedZoom
+    );
   }
 
   /**

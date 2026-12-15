@@ -2,6 +2,11 @@ import type { BrushBounds, ScatterPlotScale, ScatterPlotView } from '../types.js
 
 type ViewTransform = Pick<ScatterPlotView, 'zoom' | 'panX' | 'panY'>;
 
+/** 直接指定、基準点ズーム、自動移動で同じ範囲に倍率を収める。 */
+export function clampZoom(zoom: number): number {
+  return Math.max(0.01, Math.min(100, zoom));
+}
+
 /** 表示範囲と座標変換の双方で、逆変換できないビューを除く。 */
 export function isValidView({ width, height, zoom, panX, panY }: ScatterPlotView): boolean {
   return (

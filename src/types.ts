@@ -170,6 +170,18 @@ export interface ScatterPlotView {
   panY: number;
 }
 
+/** 自動移動の終点。座標は project() と同じデータ空間で指定する。 */
+export interface FlyToOptions {
+  x: number;
+  y: number;
+  /** 到着時の倍率。省略するとパンのみ。 */
+  zoom?: number;
+  /** 移動時間（ミリ秒）。既定は 800。0 なら同期的に移動する。 */
+  duration?: number;
+  /** 画面中央からのずれ。描画バッファーのピクセル単位で右・下が正。 */
+  offset?: { x: number; y: number };
+}
+
 /** 横方向の縮尺と、目盛りに使える座標距離・線長の組。 */
 export interface ScatterPlotScale {
   /** データ座標の 1 単位に対応する CSS px 数。 */

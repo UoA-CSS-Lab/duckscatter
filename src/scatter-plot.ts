@@ -15,6 +15,7 @@ import type {
   ScatterPlotUpdatePlan,
   FrameStats,
   ScatterPlotView,
+  FlyToOptions,
   ScatterPlotScale,
   ViewportPointQueryResult,
   PointAttributes,
@@ -26,6 +27,7 @@ import { EventEmitter } from './event-emitter.js';
 import { createError } from './errors.js';
 import { WebGPUInitializationError } from './renderer/gpu-errors.js';
 import {
+  clampZoom,
   isValidView,
   projectPoint,
   scatterScale,
@@ -54,6 +56,7 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
   private pointDataPending = 0;
   private destroyed = false;
   private lastView: ScatterPlotView | null = null;
+  private flight: { frame: number; resolve: (arrived: boolean) => void } | null = null;
 
   private readonly dataSource: string | File | ArrayBuffer;
   private readonly labelSource?: string | File | ArrayBuffer;
@@ -555,6 +558,7 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
    * @param zoom ズームレベル（1.0 = 通常、>1.0 = ズームイン、<1.0 = ズームアウト）
    */
   setZoom(zoom: number): void {
+    this.cancelFlyTo();
     this.gpuLayer.setZoom(zoom);
     this.syncLabelViewTransform();
     this.render();
@@ -599,6 +603,7 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
    * @param screenY 画面Y座標（キャンバスピクセル単位）
    */
   zoomToPoint(newZoom: number, screenX: number, screenY: number): void {
+    this.cancelFlyTo();
     this.gpuLayer.zoomToPoint(newZoom, screenX, screenY);
     this.syncLabelViewTransform();
     this.render();
@@ -608,8 +613,8 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
    * ズームとパンをデフォルト値にリセットする
    */
   resetView(): void {
-    this.gpuLayer.setZoom(1.0);
-    this.gpuLayer.setPan(0.0, 0.0);
+    this.cancelFlyTo();
+    this.gpuLayer.setView(1, 0, 0);
     this.syncLabelViewTransform();
     this.render();
   }
@@ -620,6 +625,7 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
    * @param y 正規化座標でのY方向パンオフセット（-1から1）
    */
   setPan(x: number, y: number): void {
+    this.cancelFlyTo();
     this.gpuLayer.setPan(x, y);
     this.syncLabelViewTransform();
     this.render();
@@ -631,6 +637,68 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
    */
   getPan(): { x: number; y: number } {
     return this.gpuLayer.getPan();
+  }
+
+  /**
+   * 指定したデータ座標を画面中央（または offset の位置）へ滑らかに移す。
+   * 到着時は true、別の操作による中断や描画領域の消失時は false を返す。
+   */
+  flyTo({ x, y, zoom = this.getZoom(), duration = 800, offset }: FlyToOptions): Promise<boolean> {
+    const dx = offset?.x ?? 0;
+    const dy = offset?.y ?? 0;
+    if (![x, y, zoom, duration, dx, dy].every(Number.isFinite) || duration < 0) {
+      throw new RangeError('flyTo requires finite values and a non-negative duration.');
+    }
+    this.cancelFlyTo();
+    const start = this.getViewState();
+    const from = unprojectPoint(start, start.width / 2 + dx, start.height / 2 + dy);
+    if (this.destroyed || !from) return Promise.resolve(false);
+    const targetZoom = clampZoom(zoom);
+    const started = performance.now();
+    return new Promise<boolean>((resolve) => {
+      const flight = { frame: 0, resolve };
+      this.flight = flight;
+      const step = (now: number) => {
+        if (this.flight !== flight) return;
+        const { width, height } = this.canvas;
+        if (!width || !height) {
+          this.cancelFlyTo();
+          return;
+        }
+        // 始点・終点で速度を 0 にする。倍率は比率で、基準点の位置はデータ空間で補間する。
+        const t = duration === 0 ? 1 : Math.min(1, Math.max(0, (now - started) / duration));
+        const k = t * t * (3 - 2 * t);
+        const z = t === 1 ? targetZoom : start.zoom * (targetZoom / start.zoom) ** k;
+        const anchorX = from.x * (1 - k) + x * k;
+        const anchorY = from.y * (1 - k) + y * k;
+        const panX = (2 * dx - anchorX * z * height) / width;
+        const panY = (-2 * dy) / height - anchorY * z;
+        if (!Number.isFinite(panX) || !Number.isFinite(panY)) {
+          this.cancelFlyTo();
+          return;
+        }
+        // viewchange 内で新しい移動が始まっても、古い予約で上書きしない。
+        if (t === 1) {
+          this.flight = null;
+          resolve(true);
+        } else {
+          flight.frame = requestAnimationFrame(step);
+        }
+        this.gpuLayer.setView(z, panX, panY);
+        this.syncLabelViewTransform();
+        this.render();
+      };
+      if (duration === 0) step(started);
+      else flight.frame = requestAnimationFrame(step);
+    });
+  }
+
+  /** 現在の視点を保ったまま、自動移動を中断する。 */
+  cancelFlyTo(): void {
+    if (!this.flight) return;
+    cancelAnimationFrame(this.flight.frame);
+    this.flight.resolve(false);
+    this.flight = null;
   }
 
   /** DOM 側で点の固定座標を投影するための表示状態を取得する。 */
@@ -1048,6 +1116,7 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
    */
   async destroy(): Promise<void> {
     this.destroyed = true;
+    this.cancelFlyTo();
     this.pointDataReady = false;
     this.emit('destroy', undefined);
     this.removeAllListeners();
