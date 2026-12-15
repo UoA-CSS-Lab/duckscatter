@@ -34,7 +34,7 @@ https://github.com/user-attachments/assets/a35a6f58-2e79-4e9f-9180-81578ba10dff
 | [Get started](docs/getting-started.md) | Run the React example or display your own Parquet in a TypeScript app. |
 | [API reference](docs/api.md) | Filter data, change the view, select points, and add hover or label interactions. |
 | [Data contract](docs/data-contract.md) | Check coordinate requirements, point ID semantics, and numeric precision. |
-| [React example](examples/react/README.md) | Build the example for static hosting or see how it places point cards. |
+| [React example](examples/react/README.md) | Build the example for static hosting. |
 
 ### Develop DuckScatter
 

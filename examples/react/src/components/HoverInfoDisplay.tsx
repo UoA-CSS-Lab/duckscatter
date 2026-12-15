@@ -16,7 +16,7 @@ export function HoverInfoDisplay({ containerRef }: HoverInfoDisplayProps) {
   const cardRef = useRef<HTMLDivElement>(null);
   const [mousePosition, setMousePosition] = useState<{ x: number; y: number } | null>(null);
 
-  // マウス座標はツールチップだけで使う。キャンバスや点カードへ再配信しない。
+  // マウス座標はツールチップ内だけで保持する。
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;

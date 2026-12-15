@@ -1,7 +1,6 @@
 import { useRef, useEffect, useCallback } from 'react';
 import { useScatterPlot } from '../context/ScatterPlotContext';
 import { HoverInfoDisplay } from './HoverInfoDisplay';
-import { PointCardOverlay } from './PointCardOverlay';
 
 export function ScatterPlotCanvas() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -33,7 +32,7 @@ export function ScatterPlotCanvas() {
     return () => window.removeEventListener('resize', handleResize);
   }, [handleResize]);
 
-  // 吹き出しが透過したホイール操作を、キャンバスで受け取ってズームする。
+  // ホイール操作では、ポインター位置を中心にズームする。
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || !plot) return;
@@ -101,7 +100,6 @@ export function ScatterPlotCanvas() {
   return (
     <div ref={containerRef} className="absolute inset-0">
       <canvas ref={canvasRef} className="block w-full h-full" />
-      <PointCardOverlay />
       <HoverInfoDisplay containerRef={containerRef} />
       {state.isLoading && (
         <div className="absolute inset-0 flex items-center justify-center bg-black/50">

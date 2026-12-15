@@ -37,8 +37,6 @@ interface ScatterPlotState {
   hasClusterColors: boolean;
   colorMode: PointColorMode;
   pointColor: string;
-  /** 画面内一致点がこの数以下なら点カードを表示する。0 で無効。 */
-  pointCardLimit: number;
   /** 読み込み済みラベルの表示用スナップショット */
   labels: Label[];
   /** 公開日の範囲（UNIX 秒の min/max） */
@@ -74,8 +72,6 @@ interface ScatterPlotContextValue {
   updatePointSizeScale: (scale: number) => void;
   /** ラベルのフォントサイズをピクセル単位で設定 */
   updateLabelFontSize: (fontSize: number) => Promise<void>;
-  /** HTML の点カードを表示する画面内一致点数の上限を設定する。 */
-  updatePointCardLimit: (limit: number) => void;
   /** フィルター除外ポイントの表示モードを設定 */
   updateFilteredPointDisplayMode: (mode: 'hidden' | 'grayed') => void;
   // ホバーの操作
@@ -110,7 +106,6 @@ export function ScatterPlotProvider({ children }: { children: ReactNode }) {
     hasClusterColors: false,
     colorMode: 'cluster',
     pointColor: DEFAULT_POINT_COLOR,
-    pointCardLimit: 100,
     labels: [],
     timeRange: null,
   });
@@ -389,13 +384,6 @@ export function ScatterPlotProvider({ children }: { children: ReactNode }) {
     plotRef.current.setFilteredPointDisplayMode(mode);
   }, []);
 
-  const updatePointCardLimit = useCallback((limit: number) => {
-    if (!Number.isSafeInteger(limit) || limit < 0) return;
-    setState((previous) =>
-      previous.pointCardLimit === limit ? previous : { ...previous, pointCardLimit: limit }
-    );
-  }, []);
-
   // 一覧のデータ取得
   const fetchPoints = useCallback(async (page: number, pageSize: number) => {
     const plot = plotRef.current;
@@ -416,7 +404,6 @@ export function ScatterPlotProvider({ children }: { children: ReactNode }) {
       updatePointAlpha,
       updatePointSizeScale,
       updateLabelFontSize,
-      updatePointCardLimit,
       updateFilteredPointDisplayMode,
       setPointHover,
       setLabelHover,
@@ -435,7 +422,6 @@ export function ScatterPlotProvider({ children }: { children: ReactNode }) {
       updatePointAlpha,
       updatePointSizeScale,
       updateLabelFontSize,
-      updatePointCardLimit,
       updateFilteredPointDisplayMode,
       setPointHover,
       setLabelHover,

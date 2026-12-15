@@ -96,9 +96,7 @@ The CPU spatial index finds the point nearest to the pointer among filter matche
 
 `getPointsInViewport(limit)` searches the quadtree for matching points whose centers are inside the canvas. It uses SQL match bits, float32 GPU thresholds, and the last range for each column. The search stops at `limit + 1` matches, but may still scan many nonmatching points. The search uses the canvas bounds and runs independently of LOD, alpha, and GPU culling margins. [CPU and GPU range comparison follow-up](follow-ups.md#cpu-and-gpu-range-comparisons)
 
-The React example places the HTML cards, starting with the largest points and breaking ties by lower `rowid`. Cards follow their points while the view moves. After 150 ms of inactivity, the app checks candidates and overlaps again, including the cards' tails.
-
-DuckScatter provides candidate and attribute queries and emits view and point-data events. `getPointsByIds()` fetches source attributes and current `sizeSql` and `colorSql` values in one query. The app runs one request at a time, queues the latest state, and discards results if the view, attributes, filters, or plot have changed. [ADR 0008](adr/0008-point-cards-independent-of-lod.md)
+DuckScatter provides candidate and attribute queries and emits view and point-data events. `getPointsByIds()` fetches source attributes and current `sizeSql` and `colorSql` values in one query. [ADR 0008](adr/0008-point-cards-independent-of-lod.md)
 
 Labels are positional annotations. To highlight a cluster's points when its label is hovered, supply the corresponding point IDs from the application.
 
