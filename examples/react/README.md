@@ -35,6 +35,8 @@ The example uses the default GPU time target of `1000 / 60` ms (about 16.67 ms).
 
 **Size Scale** ranges from 0.1× to 10×. It changes the point size, hover outline, and hit testing together. The hit test uses the zoomed point radius and size multiplier with a minimum radius of 10 px.
 
+**Selection outline** sets the color and width of the ring around selected points. Shift-drag to toggle the points inside a rectangle, or use **Select page** under **Points** to replace the selection with the listed IDs. A width of 0 hides the rings. **Clear selection** removes the selection.
+
 **Point Color** starts in cluster color mode. You can switch to a single color, which the picker remembers across mode changes.
 
 The app matches Parquet `cluster_id` to GeoJSON `properties.cluster_id`, or to `properties.cluster` if that ID is absent. It converts `properties.color` from RGB to ARGB and stores the result in DuckDB's `cluster_color` table, with a `cluster_id BIGINT PRIMARY KEY` and a `color INTEGER NOT NULL`. The point color expression reads from this table. Noise points (`cluster_id = -1`) and points without a matching color are gray.

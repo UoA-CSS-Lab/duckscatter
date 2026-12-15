@@ -974,7 +974,7 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
 
   /**
    * selection の描画スタイルを更新する（部分指定可）。
-   * @param style selectedColor / unselectedAlpha / selectedSizeScale
+   * selectedOutlineWidth を 0 にすると、選択を保持したまま輪郭を消せる。
    */
   setSelectionStyle(style: SelectionStyle): void {
     this.gpuLayer.setSelectionStyle(style);

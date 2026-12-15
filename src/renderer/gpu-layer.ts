@@ -59,6 +59,8 @@ const DEFAULT_SELECTION_STYLE: Required<SelectionStyle> = {
   selectedColor: { r: 1.0, g: 0.85, b: 0.2, a: 1.0 },
   unselectedAlpha: 0.25,
   selectedSizeScale: 1.35,
+  selectedOutlineColor: { r: 1, g: 1, b: 1, a: 1 },
+  selectedOutlineWidth: 0,
   highlightSelected: true,
 };
 
@@ -288,6 +290,10 @@ export class GpuLayer {
       selectedColor: style?.selectedColor ?? DEFAULT_SELECTION_STYLE.selectedColor,
       unselectedAlpha: style?.unselectedAlpha ?? DEFAULT_SELECTION_STYLE.unselectedAlpha,
       selectedSizeScale: style?.selectedSizeScale ?? DEFAULT_SELECTION_STYLE.selectedSizeScale,
+      selectedOutlineColor:
+        style?.selectedOutlineColor ?? DEFAULT_SELECTION_STYLE.selectedOutlineColor,
+      selectedOutlineWidth:
+        style?.selectedOutlineWidth ?? DEFAULT_SELECTION_STYLE.selectedOutlineWidth,
       highlightSelected: style?.highlightSelected ?? DEFAULT_SELECTION_STYLE.highlightSelected,
     };
   }

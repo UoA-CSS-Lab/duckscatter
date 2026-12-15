@@ -204,11 +204,13 @@ export interface SelectionStyle {
   unselectedAlpha?: number;
   /** 選択済みポイントのサイズ倍率（既定 1.35、highlightSelected が true のときのみ適用） */
   selectedSizeScale?: number;
+  /** 選択点の外周に描く輪郭の色（RGBA 各 0〜1、既定は白）。 */
+  selectedOutlineColor?: Color4f;
+  /** 輪郭の太さ（描画バッファーのピクセル数、既定は 0 で無効）。ズームで変化しない。 */
+  selectedOutlineWidth?: number;
   /**
-   * 選択点を強調表示するか（既定 true）。true のとき選択点を selectedColor で塗り替え、
-   * selectedSizeScale でサイズも拡大する。false にすると選択点は色もサイズも元のまま保持し、
-   * 非選択点の減衰（unselectedAlpha）のみ行う＝クラスタ配色などを保ったまま「非選択を
-   * 暗くする」dim-only 表示になる。
+   * 選択点の塗りとサイズを変更するか（既定 true）。輪郭はこの設定に関係なく描く。
+   * 輪郭だけを付ける場合は false にし、unselectedAlpha を 1 にする。
    */
   highlightSelected?: boolean;
 }

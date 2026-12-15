@@ -210,7 +210,7 @@ struct Uniforms {
   // --- per-column soft-edge フェード（gpuWhereConditions.fade）---
   // 2bit/列: bit(2c)=min端をフェード, bit(2c+1)=max端をフェード
   fadeEdgeFlags: u32,
-  _fadePad: u32,
+  selectionOutlineWidth: f32,      // 描画バッファーのピクセル単位。0 で無効
   filterRangeMin: vec4<f32>,  // フィルタ下端（= フェード窓の下端）
   filterRangeMax: vec4<f32>,  // フィルタ上端（= フェード窓の上端）
   fadeWidth: vec4<f32>,       // 列ごとの端ランプ幅（0 = フェード無効）
@@ -218,13 +218,14 @@ struct Uniforms {
   selectionColor: vec4<f32>,        // 選択点の色
   selectionUnselectedAlpha: f32,    // 非選択点の alpha 係数（selection 有効時）
   selectionSelectedSizeScale: f32,  // 選択点のサイズ倍率
-  selectionHighlight: f32,          // 1=選択点を強調（色+サイズ）, 0=元の色・サイズを保持（dim-only）
+  selectionHighlight: f32,          // 1=塗りとサイズを変更、0=元のまま。輪郭とは独立
   forceSelectionActive: f32,        // 1=選択点が0でも選択 dim を強制（ブラシ操作中など）
   // --- 受動層オーバードロークランプ ---
   renderMode: u32,                  // 0=全描画(従来), 1=受動(dim/gray)のみ, 2=焦点のみ
   recededR: f32,                    // 受動とみなす予約色 RGB（負で無効＝色ベース判定なし）
   recededG: f32,
   recededB: f32,
+  selectionOutlineColor: vec4<f32>,
 }
 
 struct VertexOutput {
@@ -233,6 +234,7 @@ struct VertexOutput {
   @location(1) pointCoord: vec2<f32>,
   @location(2) fadeAlpha: f32,
   @location(3) isReceded: f32,       // 1=受動層（dim/gray）, 0=焦点層
+  @location(4) @interpolate(flat) outlineExtent: f32, // 輪郭込みの描画半径。輪郭なしは 0
 }
 
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
@@ -330,18 +332,10 @@ fn vertexMain(
   let hovered = isHovered(pointIdx);
 
   var effectiveSizeScale = uniforms.pointSizeScale;
-  // highlightSelected=true のときだけ選択点を強調する。dim-only（=0）では色もサイズも変えない。
-  if (uniforms.grayedMode <= 0.5 && selected && uniforms.selectionHighlight > 0.5) {
+  let showSelection = selected && uniforms.grayedMode <= 0.5;
+  if (showSelection && uniforms.selectionHighlight > 0.5) {
     effectiveSizeScale = effectiveSizeScale * uniforms.selectionSelectedSizeScale;
   }
-
-  let scaledSize = point.size * effectiveSizeScale;
-  let offsetClip = vec2<f32>(
-    quadPosition.x * scaledSize * pixelToClipX * zoomScale,
-    quadPosition.y * scaledSize * pixelToClipY * zoomScale
-  );
-
-  output.position = clipPos + vec4<f32>(offsetClip, 0.0, 0.0);
 
   if (uniforms.grayedMode > 0.5) {
     output.color = vec4<f32>(0.6, 0.6, 0.6, 0.35);
@@ -349,7 +343,9 @@ fn vertexMain(
   } else {
     var color = unpackColor(point.color);
     // 受動判定は選択減衰前の素の色で行う：非選択 dim、または予約色（フィルタ非該当のグレー）一致。
-    let isDim = selectionActive && !selected && !hovered;
+    // 輪郭だけを描く設定では、非選択点を受動層の alpha 制限にも送らない。
+    let keepBrightness = uniforms.selectionOutlineWidth > 0.0 && uniforms.selectionUnselectedAlpha == 1.0;
+    let isDim = selectionActive && !selected && !hovered && !keepBrightness;
     // 予約色は厳密値（u8/255 は f32 で正確に往復）なので、しきい値は丸め誤差吸収用に狭く取り、
     // クラスタ配色がグレー近傍に当たる誤検出面を最小化する（±1/255 程度）。
     let isGrayColor = uniforms.recededR >= 0.0 &&
@@ -368,6 +364,15 @@ fn vertexMain(
     output.color = color;
   }
 
+  // 点と同じ四角形を外側に広げる。線幅と境界の半ピクセルにはズームを掛けない。
+  var radius = point.size * effectiveSizeScale * zoomScale;
+  output.outlineExtent = 0.0;
+  if (showSelection && uniforms.selectionOutlineWidth > 0.0 && radius > 0.0 && output.color.a > 0.0) {
+    radius += uniforms.selectionOutlineWidth + 0.5;
+    output.outlineExtent = radius;
+  }
+  let offsetClip = quadPosition * radius * vec2<f32>(pixelToClipX, pixelToClipY);
+  output.position = clipPos + vec4<f32>(offsetClip, 0.0, 0.0);
   output.pointCoord = (quadPosition + 1.0) * 0.5;
   output.fadeAlpha = computeFadeAlpha(pointIdx);
 
@@ -389,6 +394,19 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
 
   if (distSq > 0.25) {
     discard;
+  }
+
+  if (input.outlineExtent > 0.0) {
+    // 外縁から内向きの距離をピクセルで測り、内外の円の被覆率の差を輪郭にする。
+    let inset = (1.0 - 2.0 * sqrt(distSq)) * input.outlineExtent;
+    let fill = clamp(inset - uniforms.selectionOutlineWidth, 0.0, 1.0);
+    let stroke = clamp(inset, 0.0, 1.0) - fill;
+    let outline = uniforms.selectionOutlineColor;
+    let strokeAlpha = stroke * outline.a;
+    let opacity = fill * input.color.a + strokeAlpha;
+    if (opacity <= 0.0) { discard; }
+    let rgb = mix(input.color.rgb, outline.rgb, strokeAlpha / opacity);
+    return vec4<f32>(rgb, opacity * uniforms.pointAlpha * input.fadeAlpha);
   }
 
   let alpha = smoothstep(0.25, 0.23, distSq);
