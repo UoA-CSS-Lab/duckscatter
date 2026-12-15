@@ -7,9 +7,10 @@ import type {
   BrushBounds,
   PointPosition,
   PointAttributes,
+  SelectionStyle,
 } from '../types.js';
 import { createError } from '../errors.js';
-import type { AllPointsData } from '../renderer/gpu-layer.js';
+import type { AllPointsData, PickSelection } from '../renderer/gpu-layer.js';
 import { SpatialPointIndex } from './spatial-index.js';
 import { PointPacker, type PointCoordinates } from './point-packing.js';
 import { createLodSizeDistribution, type LodSizeDistribution } from './lod.js';
@@ -547,24 +548,9 @@ export class DataLayer {
   }
 
   /**
-   * 画面座標に最も近いポイントを検索する
-   * @param screenX マウスのスクリーンX座標
-   * @param screenY マウスのスクリーンY座標
-   * @param canvasWidth キャンバスの幅（ピクセル）
-   * @param canvasHeight キャンバスの高さ（ピクセル）
-   * @param zoom 現在のズームレベル
-   * @param panX 現在のパンX
-   * @param panY 現在のパンY
-   * @param aspectRatio キャンバスのアスペクト比
-   * @param thresholdPixels 小さい点にも確保する最小の判定半径（ピクセル、デフォルト: 10）
-   * @param pointSizeScale GPU 描画と同じポイントサイズ倍率（デフォルト: 1）
-   * @returns 見つかった場合はポイントデータ、そうでない場合はnull
-   */
-  /**
-   * 画面座標に最も近いポイントの rowid を返す（spatial index のみ。DuckDB クエリは発行しない）。
-   * hover のたびに点データ（SELECT *）を取得するのを避け、rowid が前回と変わったときだけ
-   * findPointById を呼べるようにするための軽量版。
-   * @returns 見つかった場合は rowid、なければ null
+   * 指定位置に当たるフィルター一致点から、選択点を優先して最寄りの ID を返す。
+   * 判定は座標とビット列だけで行い、点の属性が必要になったときだけ別途 DuckDB を引く。
+   * @param thresholdPixels 小さい点にも確保する最小の判定半径（描画バッファーのピクセル数）
    */
   findNearestPointId(
     screenX: number,
@@ -576,7 +562,9 @@ export class DataLayer {
     panY: number,
     aspectRatio: number,
     thresholdPixels: number = 10,
-    pointSizeScale: number = 1
+    pointSizeScale: number = 1,
+    selection?: PickSelection | null,
+    style?: Readonly<Required<SelectionStyle>>
   ): number | null {
     if (!this.spatialIndex.isBuilt()) {
       return null;
@@ -593,24 +581,38 @@ export class DataLayer {
     const minimumRadius = thresholdPixels * pixelToWorld;
     // GPU の点半径と同じサイズ倍率・ズーム補正を使う。小さい点には従来の余白を残す。
     const sizeToWorld = pointSizeScale * Math.pow(zoom, 0.3) * pixelToWorld;
-    const thresholdWorld = Math.max(minimumRadius, this.maxPointSize * sizeToWorld);
-    const thresholdWorldSq = thresholdWorld * thresholdWorld;
-
-    return (
-      this.spatialIndex.findNearest(
+    const search = (selectedOnly: boolean, scale: number, outline: number) => {
+      const threshold = Math.max(minimumRadius, this.maxPointSize * scale + outline);
+      return this.spatialIndex.findNearest(
         worldX,
         worldY,
-        thresholdWorldSq,
+        threshold * threshold,
         this.visibilityFlags,
         this.filterColumnData,
         this.gpuFilterRanges,
         (index, distanceSq) => {
+          if (selection) {
+            const selected = (selection.flags[index >>> 5] & (1 << (index & 31))) !== 0;
+            if (selected !== selectedOnly) return false;
+          }
           // 最大サイズは枝の探索範囲にだけ使い、各候補は自分の半径で判定する。
-          const radius = Math.max(minimumRadius, this.pointSizes[index] * sizeToWorld);
+          const fill = this.pointSizes[index] * scale;
+          const radius = Math.max(minimumRadius, fill > 0 ? fill + outline : 0);
           return distanceSq < radius * radius;
-        }
-      ) ?? null
-    );
+        },
+        selectedOnly ? selection?.ids : undefined
+      );
+    };
+
+    // 非選択点の距離で枝刈りすると、その奥に重なる選択点を見落とす。先に選択点だけで探す。
+    if (selection) {
+      const multiplier = style?.highlightSelected ? style.selectedSizeScale : 1;
+      const width = style && style.selectedOutlineColor.a > 0 ? style.selectedOutlineWidth : 0;
+      const outline = Number.isFinite(width) && width > 0 ? width * pixelToWorld : 0;
+      const hit = search(true, sizeToWorld * multiplier, outline);
+      if (hit !== null) return hit;
+    }
+    return search(false, sizeToWorld, 0);
   }
 
   async findNearestPoint(

@@ -90,7 +90,7 @@ A separate hover highlight mask can brighten a group of points under selection d
 
 Replacing the point buffer with a different row count clears the selection and hover highlight masks. For a rebuild with the same row count, DuckScatter keeps the masks, so the caller must preserve the row ID mapping.
 
-The CPU spatial index finds the point nearest to the pointer among filter matches, regardless of LOD. `setPointHover(id)` can address any point in the loaded dataset. The proposed policy of targeting drawn points, including gray nonmatches, is recorded separately. [ADR 0005](adr/0005-hover-targets.md)
+Pointer hover and clicks look for the nearest selected hit before searching for an unselected hit. Both searches require a filter match and ignore LOD. A short list of selected IDs can bypass the quadtree. After a GPU brush, the first point hit test reads back the selection mask and reuses it until the next selection change. `setPointHover(id)` can address any point in the loaded dataset. The proposed policy of targeting drawn points, including gray nonmatches, is recorded separately. [ADR 0005](adr/0005-hover-targets.md)
 
 ## Annotations and visual presentation
 

@@ -46,6 +46,9 @@ export interface LabelLayerOptions {
   maxRenderedLabels?: number;
   /** ラベルクリック時のコールバック */
   onLabelClick?: (label: Label, event: MouseEvent) => void;
+  /** 点の判定は通常同期。GPU ブラシ直後のみ選択ビット列の準備を待つ。 */
+  pickPoint: (x: number, y: number) => number | null | Promise<number | null>;
+  onPointClick: (pointId: number, event: MouseEvent) => void;
   /** ポイントホバー時のコールバック */
   onPointHover?: PointHoverCallback;
   /** ラベルホバー時のコールバック */
@@ -128,6 +131,11 @@ export class LabelLayer {
 
   /** ラベルクリック時のコールバック */
   private onLabelClick?: (label: Label, event: MouseEvent) => void;
+  private readonly pickPoint: LabelLayerOptions['pickPoint'];
+  private readonly onPointClick: LabelLayerOptions['onPointClick'];
+  private press: { x: number; y: number; cancelled: boolean } | null = null;
+  /** 選択結果待ちの間にマウスが移動したら、古い位置をホバーに戻さない。 */
+  private pointerSeq = 0;
   /** 描画されたラベルのバウンディングボックス配列 */
   private renderedLabelBounds: Array<{
     label: Label;
@@ -183,6 +191,8 @@ export class LabelLayer {
     this.mutedLabelStyle = options.mutedLabelStyle ?? undefined;
     this.maxRenderedLabels = options.maxRenderedLabels ?? DEFAULT_MAX_RENDERED_LABELS;
     this.onLabelClick = options.onLabelClick;
+    this.pickPoint = options.pickPoint;
+    this.onPointClick = options.onPointClick;
     this.onPointHover = options.onPointHover;
     this.onLabelHover = options.onLabelHover;
     this.dataLayer = options.dataLayer ?? null;
@@ -582,7 +592,14 @@ export class LabelLayer {
     const labelCanvas = this.labelCanvas;
 
     parent.addEventListener('mousemove', (event) => this.handlePointerMove(event), { signal });
-    parent.addEventListener('mouseleave', () => this.clearPointerHover(), { signal });
+    parent.addEventListener(
+      'mouseleave',
+      () => {
+        this.cancelPointClick();
+        this.clearPointerHover();
+      },
+      { signal }
+    );
     // 元のイベントは親にも届くため、ラベル上と点の上の両方で時刻を記録できる。
     parent.addEventListener(
       'wheel',
@@ -594,19 +611,38 @@ export class LabelLayer {
         passive: true,
       }
     );
-    labelCanvas.addEventListener(
-      'click',
-      (event) => {
-        const { x, y } = this.getCanvasPosition(event);
-        const label = this.getLabelAtPosition(x, y);
-        if (label && this.onLabelClick) {
-          // 修飾キーを含む元のイベントを利用側へ渡す。
+    // マウスを元の位置まで戻して離しても、途中で 4 CSS px 以上動けばドラッグとする。
+    parent.addEventListener(
+      'mousedown',
+      (e) => {
+        if (e.button !== 0 || (e.target !== this.canvas && e.target !== labelCanvas)) return;
+        this.press = { x: e.clientX, y: e.clientY, cancelled: false };
+      },
+      { signal, capture: true }
+    );
+    // click は転送せず、実際に入力を受けたキャンバスで一度だけ処理する。
+    const handleClick = (event: MouseEvent) => {
+      const cancelled = this.press?.cancelled || this.movedFromPress(event);
+      this.press = null;
+      const { x, y } = this.getCanvasPosition(event);
+      const label = this.getLabelAtPosition(x, y);
+      if (label) {
+        if (this.onLabelClick) {
           this.onLabelClick(label, event);
           event.stopPropagation();
         }
-      },
-      { signal }
-    );
+        return;
+      }
+      if (event.button !== 0 || cancelled || event.defaultPrevented) return;
+      const hit = this.pickPoint(x, y);
+      const notify = (id: number | null) => {
+        if (!signal.aborted && id !== null) this.onPointClick(id, event);
+      };
+      if (hit instanceof Promise) void hit.then(notify);
+      else notify(hit);
+    };
+    labelCanvas.addEventListener('click', handleClick, { signal });
+    this.canvas.addEventListener('click', handleClick, { signal });
     labelCanvas.addEventListener(
       'wheel',
       (event) => {
@@ -634,10 +670,22 @@ export class LabelLayer {
     };
   }
 
+  private movedFromPress(e: MouseEvent): boolean {
+    if (!this.press) return false;
+    return Math.hypot(e.clientX - this.press.x, e.clientY - this.press.y) >= 4;
+  }
+
+  /** ブラシを確定したときにブラウザーが続けて発行する click を除外する。 */
+  cancelPointClick(): void {
+    if (this.press) this.press.cancelled = true;
+  }
+
   private handlePointerMove(e: MouseEvent): void {
+    const seq = ++this.pointerSeq;
     // ドラッグ中は移動先の点を次々にホバーしない。処理中の問い合わせも無効化して、
     // 後から届く結果が輪郭やツールチップを表示し直すことを防ぐ。
     if (e.buttons !== 0) {
+      if (this.movedFromPress(e)) this.cancelPointClick();
       if (
         this.hoveredLabel !== null ||
         this.hoveredPoint !== null ||
@@ -649,27 +697,18 @@ export class LabelLayer {
       return;
     }
     const { x, y } = this.getCanvasPosition(e);
-
     const labelAtPosition = this.getLabelAtPosition(x, y);
-
-    // 点の hit-test は spatial index だけで rowid を引く（DuckDB クエリは発行しない）。
-    let nearestRowid: number | null = null;
-    if (!labelAtPosition && this.dataLayer) {
-      const aspectRatio = this.labelCanvas.width / this.labelCanvas.height;
-      nearestRowid = this.dataLayer.findNearestPointId(
-        x,
-        y,
-        this.labelCanvas.width,
-        this.labelCanvas.height,
-        this.zoom,
-        this.panX,
-        this.panY,
-        aspectRatio,
-        10,
-        this.pointSizeScale
-      );
+    const hit = labelAtPosition ? null : this.pickPoint(x, y);
+    if (hit instanceof Promise) {
+      void hit.then((id) => {
+        if (seq === this.pointerSeq) this.applyPointerHover(null, id);
+      });
+      return;
     }
+    this.applyPointerHover(labelAtPosition, hit);
+  }
 
+  private applyPointerHover(labelAtPosition: Label | null, nearestRowid: number | null): void {
     if (labelAtPosition) {
       this.labelCanvas.style.pointerEvents = 'auto';
       this.labelCanvas.style.cursor = 'pointer';
@@ -721,6 +760,7 @@ export class LabelLayer {
 
   /** ポインター操作のホバー状態と、進行中・待機中の取得結果をまとめて解除する。 */
   private clearPointerHover(): void {
+    this.pointerSeq++;
     const hadLabel = this.hoveredLabel !== null;
     const hadPoint = this.hoveredPoint !== null;
     this.hoveredLabel = null;
@@ -874,6 +914,7 @@ export class LabelLayer {
    * @param data ホバーするポイントデータ、またはnullでクリア
    */
   setHoveredPoint(data: Record<string, any> | null): void {
+    this.pointerSeq++;
     if (data === this.hoveredPoint) {
       return;
     }
@@ -965,6 +1006,7 @@ export class LabelLayer {
    */
   destroy(): void {
     this.listeners.abort();
+    this.pointerSeq++;
     // 破棄後に到着した問い合わせから描画やホバー通知が再開しないようにする。
     this.hoverQuerySeq++;
     this.hoverFetchQueued = null;

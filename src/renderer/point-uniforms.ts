@@ -3,7 +3,7 @@ import type { BrushBounds, FilteredPointDisplayMode, SelectionStyle } from '../t
 import type { LodSizeCutoff } from '../data/lod.js';
 
 /** WGSL の Uniforms、FilterUniforms、BrushUniforms のサイズ（byte）。 */
-export const RENDER_UNIFORM_SIZE = 192;
+export const RENDER_UNIFORM_SIZE = 208;
 export const FILTER_UNIFORM_SIZE = 80;
 export const BRUSH_UNIFORM_SIZE = 80;
 
@@ -67,6 +67,9 @@ export function encodeRenderUniforms(options: RenderUniformOptions): ArrayBuffer
     16
   );
   u[22] = options.filters.fadeEdges;
+  // vec4 の直前の空き 4 バイトに線幅を入れ、既存の各フィールドの位置を保つ。
+  const { selectedOutlineWidth: width, selectedOutlineColor: outline } = options.selection;
+  f[23] = Number.isFinite(width) && width > 0 && outline.a > 0 ? width : 0;
   f.set(options.filters.min, 24);
   f.set(options.filters.max, 28);
   f.set(options.filters.fadeWidth, 32);
@@ -80,6 +83,7 @@ export function encodeRenderUniforms(options: RenderUniformOptions): ArrayBuffer
   u[44] = options.clampReceded ? 2 : 0;
   const rgb = options.recededColor;
   f.set(rgb ? [rgb[0] / 255, rgb[1] / 255, rgb[2] / 255] : [-1, -1, -1], 45);
+  f.set([outline.r, outline.g, outline.b, outline.a], 48);
   return buffer;
 }
 

@@ -106,6 +106,8 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
       unmatchedLabelOpacity: options.labels?.unmatchedLabelOpacity,
       maxRenderedLabels: options.labels?.maxRendered,
       onLabelClick: options.labels?.onClick,
+      pickPoint: (x, y) => this.pickPoint(x, y),
+      onPointClick: (pointId, event) => this.emit('pointclick', { pointId, event }),
       onPointHover: options.interaction?.onPointHover,
       onLabelHover: options.interaction?.onLabelHover,
       hoverOutlineOptions: options.labels?.hoverOutlineOptions,
@@ -659,6 +661,31 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
     return unprojectPoint(this.getViewState(), screenX, screenY);
   }
 
+  /** ホバー履歴に依存せず、入力位置でホバーとクリックを同じ基準で判定する。 */
+  private pickPoint(x: number, y: number): number | null | Promise<number | null> {
+    const view = this.getViewState();
+    if (this.destroyed || !isValidView(view)) return null;
+    const selection = this.gpuLayer.getPickSelection();
+    if (selection instanceof Promise) {
+      // ブラシの読み戻し待ちに選択が変わる場合があるので、完了後に現在の状態を参照する。
+      return selection.then(() => this.pickPoint(x, y));
+    }
+    return this.dataLayer.findNearestPointId(
+      x,
+      y,
+      view.width,
+      view.height,
+      view.zoom,
+      view.panX,
+      view.panY,
+      view.width / view.height,
+      10,
+      this.gpuLayer.getPointSizeScale(),
+      selection,
+      this.gpuLayer.getSelectionStyle()
+    );
+  }
+
   /**
    * 中心座標が画面内にあるフィルター一致点を、LOD 前の集合から同期的に取得する。
    * 上限 + 1 件で探索を打ち切る。上限超過時は候補を返さず、正確な全件数も数えない。
@@ -922,6 +949,7 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
    * @param options 合成モード（既定 'replace'）/ 対象集合（既定 'filtered-data'）
    */
   brushSelect(bounds: BrushBounds, options?: BrushOptions): void {
+    this.labelLayer.cancelPointClick();
     this.gpuLayer.brushSelect(bounds, options);
     this.render();
   }
@@ -932,6 +960,7 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
    * @param options 合成モード / 対象集合
    */
   brushSelectScreenRect(rect: ScreenBrushRect, options?: BrushOptions): void {
+    this.labelLayer.cancelPointClick();
     this.gpuLayer.brushSelectScreenRect(rect, options);
     this.render();
   }
@@ -974,7 +1003,7 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
 
   /**
    * selection の描画スタイルを更新する（部分指定可）。
-   * @param style selectedColor / unselectedAlpha / selectedSizeScale
+   * selectedOutlineWidth を 0 にすると、選択を保持したまま輪郭を消せる。
    */
   setSelectionStyle(style: SelectionStyle): void {
     this.gpuLayer.setSelectionStyle(style);
@@ -988,6 +1017,7 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
    * @param active true で選択 dim を強制
    */
   setBrushActive(active: boolean): void {
+    if (active) this.labelLayer.cancelPointClick();
     this.gpuLayer.setBrushActive(active);
     this.render();
   }

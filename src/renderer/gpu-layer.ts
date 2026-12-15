@@ -47,6 +47,12 @@ const COMPOSITE_UNIFORM_SIZE = 16;
 const COUNT_UNIFORM_SIZE = 16;
 /** 校正が不安定な環境でも、操作後の自動再描画を有限回で止める。 */
 const MAX_REFINEMENT_FRAMES = 96;
+/** 少数の ID 指定は四分木をたどらず直接調べる。大量選択ではビット列だけを持つ。 */
+const DIRECT_PICK_LIMIT = 64;
+export interface PickSelection {
+  flags: Uint32Array;
+  ids?: number[];
+}
 /** SelectionBrushMode → shader 内合成コード */
 const BRUSH_MODE_CODE: Record<SelectionBrushMode, number> = {
   replace: 0,
@@ -59,6 +65,8 @@ const DEFAULT_SELECTION_STYLE: Required<SelectionStyle> = {
   selectedColor: { r: 1.0, g: 0.85, b: 0.2, a: 1.0 },
   unselectedAlpha: 0.25,
   selectedSizeScale: 1.35,
+  selectedOutlineColor: { r: 1, g: 1, b: 1, a: 1 },
+  selectedOutlineWidth: 0,
   highlightSelected: true,
 };
 
@@ -151,6 +159,8 @@ export class GpuLayer {
   private lodSizeDistribution: LodSizeDistribution | undefined;
   /** GPU 常駐 selection bitset（1bit/point, brush で atomic 更新） */
   private selectionFlagsBuffer: GPUBuffer | null = null;
+  /** null は未選択、undefined は GPU ブラシ更新後でまだ点の判定がない状態。 */
+  private pickSelection: PickSelection | null | undefined | Promise<void> = null;
   /** selection bit 数（render の強調/減衰ゲート用, u32×1） */
   private selectionCountBuffer: GPUBuffer | null = null;
   /** GPU 常駐 hover bitset（1bit/point）。ホバー中クラスタのノードを selection dim から除外して強調。selection とは独立 */
@@ -288,6 +298,10 @@ export class GpuLayer {
       selectedColor: style?.selectedColor ?? DEFAULT_SELECTION_STYLE.selectedColor,
       unselectedAlpha: style?.unselectedAlpha ?? DEFAULT_SELECTION_STYLE.unselectedAlpha,
       selectedSizeScale: style?.selectedSizeScale ?? DEFAULT_SELECTION_STYLE.selectedSizeScale,
+      selectedOutlineColor:
+        style?.selectedOutlineColor ?? DEFAULT_SELECTION_STYLE.selectedOutlineColor,
+      selectedOutlineWidth:
+        style?.selectedOutlineWidth ?? DEFAULT_SELECTION_STYLE.selectedOutlineWidth,
       highlightSelected: style?.highlightSelected ?? DEFAULT_SELECTION_STYLE.highlightSelected,
     };
   }
@@ -624,12 +638,13 @@ export class GpuLayer {
   private createSelectionBuffers(totalCount: number): void {
     if (!this.context.device) return;
 
+    this.pickSelection = null;
     const wordCount = Math.max(1, Math.ceil(totalCount / 32));
 
     this.selectionFlagsBuffer?.destroy();
     this.selectionFlagsBuffer = this.context.device.createBuffer({
       size: wordCount * 4,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
     });
     // 初期状態は全 bit 0（未選択）
     this.context.device.queue.writeBuffer(this.selectionFlagsBuffer, 0, new Uint32Array(wordCount));
@@ -1705,6 +1720,7 @@ export class GpuLayer {
     this.context.device.queue.writeBuffer(this.brushUniformBuffer, 0, brushData);
 
     this.dispatchBrushAndCount();
+    this.pickSelection = undefined;
   }
 
   /**
@@ -1726,25 +1742,31 @@ export class GpuLayer {
 
     const wordCount = Math.max(1, Math.ceil(this.totalPointCount / 32));
     const bitset = new Uint32Array(wordCount);
+    const directIds: number[] = [];
     let count = 0;
     for (const id of ids) {
-      if (id >= 0 && id < this.totalPointCount) {
+      if (Number.isInteger(id) && id >= 0 && id < this.totalPointCount) {
         const w = id >>> 5;
         const mask = 1 << (id & 31);
         if ((bitset[w] & mask) === 0) {
           bitset[w] |= mask;
+          if (count < DIRECT_PICK_LIMIT) directIds.push(id);
           count++;
         }
       }
     }
     this.context.device.queue.writeBuffer(this.selectionFlagsBuffer, 0, bitset);
     this.context.device.queue.writeBuffer(this.selectionCountBuffer, 0, new Uint32Array([count]));
+    this.pickSelection = count
+      ? { flags: bitset, ids: count <= DIRECT_PICK_LIMIT ? directIds : undefined }
+      : null;
   }
 
   /**
    * selection を全クリアする。
    */
   clearSelection(): void {
+    this.pickSelection = null;
     if (!this.context.device || !this.selectionFlagsBuffer || !this.selectionCountBuffer) return;
     const wordCount = Math.max(1, Math.ceil(this.totalPointCount / 32));
     this.context.device.queue.writeBuffer(this.selectionFlagsBuffer, 0, new Uint32Array(wordCount));
@@ -1900,24 +1922,57 @@ export class GpuLayer {
     }
   }
 
-  /**
-   * 現在の selection 数を取得する（GPU からの非同期読み戻し）。
-   */
+  /** ID 指定は手元のビット列を使い、ブラシ後は最初の判定だけ GPU の選択結果を読む。 */
+  getPickSelection(): PickSelection | null | Promise<void> {
+    if (this.pickSelection !== undefined) return this.pickSelection;
+    if (!this.selectionFlagsBuffer || !this.context.device) return null;
+    const pending = this.readSelectionBuffer(this.selectionFlagsBuffer).then(
+      (flags) => {
+        // 読み戻し中に次のブラシや解除があったら、新しい選択を上書きしない。
+        if (this.pickSelection !== pending) return;
+        this.pickSelection = flags.some((word) => word !== 0) ? { flags } : null;
+      },
+      (error) => {
+        if (this.pickSelection === pending) {
+          this.pickSelection = null;
+          this.context.reportError(
+            createError(
+              'GPU_READBACK_FAILED',
+              `Selection readback failed: ${gpuErrorMessage(error)}`
+            )
+          );
+        }
+      }
+    );
+    this.pickSelection = pending;
+    return pending;
+  }
+
+  getSelectionStyle(): Readonly<Required<SelectionStyle>> {
+    return this.selectionStyle;
+  }
+
   async getSelectionCount(): Promise<number> {
     if (!this.context.device || !this.selectionCountBuffer) return 0;
-    const staging = this.context.device.createBuffer({
-      size: 4,
+    return (await this.readSelectionBuffer(this.selectionCountBuffer))[0];
+  }
+
+  /** 選択数と選択ビット列は独立して読み、件数だけの問い合わせで全体を転送しない。 */
+  private async readSelectionBuffer(source: GPUBuffer): Promise<Uint32Array> {
+    const device = this.context.device!;
+    const staging = device.createBuffer({
+      size: source.size,
       usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
     });
     this.readbackBuffers.add(staging);
     try {
-      const encoder = this.context.device.createCommandEncoder();
-      encoder.copyBufferToBuffer(this.selectionCountBuffer, 0, staging, 0, 4);
-      this.context.device.queue.submit([encoder.finish()]);
+      const encoder = device.createCommandEncoder();
+      encoder.copyBufferToBuffer(source, 0, staging, 0, source.size);
+      device.queue.submit([encoder.finish()]);
       await staging.mapAsync(GPUMapMode.READ);
-      const count = new Uint32Array(staging.getMappedRange().slice(0))[0];
+      const words = new Uint32Array(staging.getMappedRange().slice(0));
       staging.unmap();
-      return count;
+      return words;
     } finally {
       this.readbackBuffers.delete(staging);
       staging.destroy();
@@ -1986,6 +2041,7 @@ export class GpuLayer {
    */
   destroy(): void {
     this.disposed = true;
+    this.pickSelection = null;
     this.timingGeneration++;
     this.cancelRefinement();
     this.viewMotion.reset();

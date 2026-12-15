@@ -31,7 +31,7 @@ Pass a `canvas`, one Parquet source (`dataUrl` or `dataFile`), and a `data` obje
 | `gpu.backgroundColor` | RGBA components from 0 to 1. Defaults to transparent black. |
 | `gpu.pointAlpha`, `gpu.pointSizeScale` | Global opacity from 0 to 1 and global size multiplier. Both default to 1. |
 | `gpu.targetRenderTimeMs` | Target GPU processing time for filtering and drawing points. Defaults to `1000 / 60` ms. |
-| `gpu.selection` | Selection colors and size scaling. See [Select points](#select-points). |
+| `gpu.selection` | Selection fill, size, outline, and dimming. See [Select points](#select-points). |
 
 ### Convert coordinates
 
@@ -138,11 +138,37 @@ const selectedCount = await plot.getSelectionCount();
 
 `BrushOptions.mode` can be `replace` (default), `add`, `subtract`, or `toggle`. `target: 'filtered-data'` (default) considers points matching both SQL and GPU conditions before LOD. Set `target: 'all-data'` to consider every input point.
 
-Set the style in `gpu.selection` or call `setSelectionStyle(style)`. The defaults are yellow for `selectedColor`, `1.35` for `selectedSizeScale`, and `0.25` for `unselectedAlpha`. With `highlightSelected: false`, the selected points use their normal colors and sizes while the rest are dimmed. Pass RGBA components from 0 to 1 for `selectedColor`.
+Set the style in `gpu.selection` or call `setSelectionStyle(style)`. By default, selected points turn yellow (`selectedColor`), grow by `1.35` (`selectedSizeScale`), and have no outline. Other points dim to `0.25` of their normal opacity (`unselectedAlpha`).
+
+To outline selected points without changing any fills, sizes, or brightness:
+
+```typescript
+plot.setSelectionStyle({
+  highlightSelected: false,
+  unselectedAlpha: 1,
+  selectedOutlineColor: { r: 1, g: 1, b: 1, a: 1 },
+  selectedOutlineWidth: 2,
+});
+plot.setSelectedPointIds([3, 7, 11]);
+```
+
+`selectedOutlineWidth` extends outward from the point in drawing-buffer pixels and stays constant as you zoom. Set it to `0` to hide outlines without clearing the selection. `selectedOutlineColor` defaults to white. Both colors use RGBA components from 0 to 1.
+
+Brushing uses the same style. Clearing hover leaves the selection intact. Points hidden by filters or LOD and points shown in gray because they failed a filter have no outline.
 
 ## Hover, labels, and point cards
 
 Register `interaction.onPointHover` or `interaction.onLabelHover` to update a tooltip or list when hover changes. To control hover from that list or another view, use the methods below.
+
+Pointer hover and clicks use the same hit test. Labels take precedence. Among points that match the filters and cover the pointer, the nearest selected point wins, even if an unselected point is closer. If no selected point is hit, the nearest matching point wins. The hit radius includes selection scaling and the outline, with a minimum of 10 drawing-buffer pixels.
+
+```typescript
+plot.on('pointclick', ({ pointId, event }) => {
+  console.log(pointId, event.clientX, event.clientY);
+});
+```
+
+`pointclick` uses the primary button's click position, not the last hover. It does not change the selection. Brushing and drags of 4 CSS pixels or more do not trigger it.
 
 | Target | Set, read, or clear it |
 | --- | --- |
