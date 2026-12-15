@@ -160,6 +160,16 @@ Brushing uses the same style. Clearing hover leaves the selection intact. Points
 
 Register `interaction.onPointHover` or `interaction.onLabelHover` to update a tooltip or list when hover changes. To control hover from that list or another view, use the methods below.
 
+Pointer hover and clicks use the same hit test. Labels take precedence. Among points that match the filters and cover the pointer, the nearest selected point wins, even if an unselected point is closer. If no selected point is hit, the nearest matching point wins. The hit radius includes selection scaling and the outline, with a minimum of 10 drawing-buffer pixels.
+
+```typescript
+plot.on('pointclick', ({ pointId, event }) => {
+  console.log(pointId, event.clientX, event.clientY);
+});
+```
+
+`pointclick` uses the primary button's click position, not the last hover. It does not change the selection. Brushing and drags of 4 CSS pixels or more do not trigger it.
+
 | Target | Set, read, or clear it |
 | --- | --- |
 | A point | `await plot.setPointHover(id)`, `getHoveredPoint()`, `clearPointHover()`. |

@@ -479,6 +479,8 @@ export interface ScatterPlotError {
 /** ScatterPlot EventEmitter用のイベントマップ */
 export interface ScatterPlotEventMap {
   error: ScatterPlotError;
+  /** 主ボタンでクリックした点。複数の点に当たる場合はホバーと同じく選択点を優先する。 */
+  pointclick: { pointId: number; event: MouseEvent };
   /** パン・ズーム・キャンバスサイズが変わった直後。描画ごとには発火しない。 */
   viewchange: ScatterPlotView;
   /** 点データ・フィルターの更新開始時と完了時。任意 SQL の実行では発火しない。 */

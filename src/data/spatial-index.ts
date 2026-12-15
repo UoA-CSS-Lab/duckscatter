@@ -172,9 +172,13 @@ class QuadTree {
     queryX: number,
     queryY: number,
     thresholdSq: number,
-    isVisible: (index: number, distanceSq: number) => boolean
+    isVisible: (index: number, distanceSq: number) => boolean,
+    directIds?: number[]
   ): number | null {
-    const result = this.searchNode(this.root, queryX, queryY, thresholdSq, null, isVisible);
+    // 少数の選択 ID は直接調べ、四分木の葉と同じ距離判定を使う。
+    const result = directIds
+      ? this.searchIndices(directIds, queryX, queryY, thresholdSq, null, isVisible)
+      : this.searchNode(this.root, queryX, queryY, thresholdSq, null, isVisible);
     return result.index;
   }
 
@@ -222,9 +226,27 @@ class QuadTree {
     return result;
   }
 
-  /**
-   * ノードを再帰的に探索して最近傍を見つける
-   */
+  private searchIndices(
+    indices: number[],
+    queryX: number,
+    queryY: number,
+    bestDistSq: number,
+    bestIndex: number | null,
+    isVisible: (index: number, distanceSq: number) => boolean
+  ) {
+    for (const idx of indices) {
+      const dx = this.xArr[idx] - queryX;
+      const dy = this.yArr[idx] - queryY;
+      const distSq = dx * dx + dy * dy;
+      if (distSq < bestDistSq && isVisible(idx, distSq)) {
+        bestDistSq = distSq;
+        bestIndex = idx;
+      }
+    }
+    return { index: bestIndex, distSq: bestDistSq };
+  }
+
+  /** ノードを再帰的に探索して最近傍を見つける。 */
   private searchNode(
     node: QuadTreeNode,
     queryX: number,
@@ -240,20 +262,7 @@ class QuadTree {
 
     // リーフノード: 各ポイントをチェック
     if (node.indices) {
-      const indices = node.indices;
-      const xArr = this.xArr;
-      const yArr = this.yArr;
-      for (let i = 0; i < indices.length; i++) {
-        const idx = indices[i];
-        const dx = xArr[idx] - queryX;
-        const dy = yArr[idx] - queryY;
-        const distSq = dx * dx + dy * dy;
-        if (distSq < bestDistSq && isVisible(idx, distSq)) {
-          bestDistSq = distSq;
-          bestIndex = idx;
-        }
-      }
-      return { index: bestIndex, distSq: bestDistSq };
+      return this.searchIndices(node.indices, queryX, queryY, bestDistSq, bestIndex, isVisible);
     }
 
     // 内部ノード: 検索点に近い子ノードから探索
@@ -316,6 +325,7 @@ export class SpatialPointIndex {
    * @param filterColumnData GPUフィルターカラムデータ
    * @param gpuFilterRanges GPUフィルターレンジ配列
    * @param isHit 点固有の半径などによる追加判定。距離はワールド空間距離²。
+   * @param directIds 指定時は四分木をたどらず、この点 ID 群だけを検索する。
    * @returns 最近傍のポイントインデックス、見つからない場合は null
    */
   findNearest(
@@ -325,7 +335,8 @@ export class SpatialPointIndex {
     visibilityFlags: Uint32Array,
     filterColumnData: Float32Array,
     gpuFilterRanges: { columnIndex: number; min: number; max: number }[],
-    isHit?: (index: number, distanceSq: number) => boolean
+    isHit?: (index: number, distanceSq: number) => boolean,
+    directIds?: number[]
   ): number | null {
     if (!this.quadTree) return null;
 
@@ -346,7 +357,7 @@ export class SpatialPointIndex {
       return isHit?.(index, distanceSq) ?? true;
     };
 
-    return this.quadTree.findNearest(queryX, queryY, thresholdSq, isVisible);
+    return this.quadTree.findNearest(queryX, queryY, thresholdSq, isVisible, directIds);
   }
 
   /**
