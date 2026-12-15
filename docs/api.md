@@ -19,6 +19,7 @@ Pass a `canvas`, one Parquet source (`dataUrl` or `dataFile`), and a `data` obje
 | Draw and resize | `render()`, `resize(width, height)` |
 | Zoom | `setZoom(zoom)`, `getZoom()`, `zoomIn()`, `zoomOut()`, `zoomToPoint(zoom, screenX, screenY)` |
 | Move or reset the view | `setPan(x, y)`, `getPan()`, `pan(dx, dy)`, `resetView()` |
+| Horizontal scale | `plot.getScale(maxLength?)` returns `pixelsPerUnit`, a suggested `distance` in data units, and its `length` in CSS pixels. `maxLength` caps the bar in CSS pixels. Returns `null` for invalid dimensions. |
 | Change point opacity or scale | `setPointAlpha(alpha)`, `getPointAlpha()`, `setPointSizeScale(scale)`, `getPointSizeScale()` |
 | Change options or release resources | `await plot.update(options)`, `await plot.destroy()` |
 

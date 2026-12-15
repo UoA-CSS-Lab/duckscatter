@@ -1,6 +1,8 @@
 import { useRef, useEffect, useCallback } from 'react';
 import { useScatterPlot } from '../context/ScatterPlotContext';
+import { wheelZoom } from '../utils/wheelZoom';
 import { HoverInfoDisplay } from './HoverInfoDisplay';
+import { ScaleBar } from './ScaleBar';
 
 export function ScatterPlotCanvas() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -32,26 +34,22 @@ export function ScatterPlotCanvas() {
     return () => window.removeEventListener('resize', handleResize);
   }, [handleResize]);
 
-  // ホイール操作では、ポインター位置を中心にズームする。
+  // 点とラベルの両方で、ブラウザーが送った元のホイール操作だけを扱う。
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas || !plot) return;
+    const container = containerRef.current;
+    if (!canvas || !container || !plot) return;
 
     const handleWheel = (e: WheelEvent) => {
+      // ラベルから点のキャンバスへ転送された合成イベントや、エラー表示のスクロールは除く。
+      if (!e.isTrusted || !(e.target instanceof HTMLCanvasElement)) return;
       e.preventDefault();
-      const rect = canvas.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
-      // DOM の表示寸法と実際のキャンバス寸法の比率で、物理ピクセルへ変換する。
-      const x = ((e.clientX - rect.left) * canvas.width) / rect.width;
-      const y = ((e.clientY - rect.top) * canvas.height) / rect.height;
-
-      const zoomFactor = e.deltaY > 0 ? 0.9 : 1.1;
-      const newZoom = plot.getZoom() * zoomFactor;
-      plot.zoomToPoint(newZoom, x, y);
+      const target = wheelZoom(plot.getViewState(), e, canvas.getBoundingClientRect());
+      if (target) plot.zoomToPoint(target.zoom, target.x, target.y);
     };
 
-    canvas.addEventListener('wheel', handleWheel, { passive: false });
-    return () => canvas.removeEventListener('wheel', handleWheel);
+    container.addEventListener('wheel', handleWheel, { passive: false });
+    return () => container.removeEventListener('wheel', handleWheel);
   }, [plot]);
 
   // ドラッグによるパン。pan() 内部で描画されるので、同じ位置を二重に描かない。
@@ -100,6 +98,7 @@ export function ScatterPlotCanvas() {
   return (
     <div ref={containerRef} className="absolute inset-0">
       <canvas ref={canvasRef} className="block w-full h-full" />
+      {plot && <ScaleBar plot={plot} canvasRef={canvasRef} />}
       <HoverInfoDisplay containerRef={containerRef} />
       {state.isLoading && (
         <div className="absolute inset-0 flex items-center justify-center bg-black/50">

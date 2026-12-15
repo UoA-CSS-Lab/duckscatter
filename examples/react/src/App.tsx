@@ -6,7 +6,7 @@ export default function App() {
   return (
     <div className="h-screen w-screen flex overflow-hidden">
       <ControlPanel />
-      <main className="flex-1 relative">
+      <main className="@container flex-1 relative">
         <ScatterPlotCanvas />
         <PerfOverlay />
       </main>

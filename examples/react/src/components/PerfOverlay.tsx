@@ -20,7 +20,7 @@ export function PerfOverlay() {
   const panelId = useId();
 
   return (
-    <div className="pointer-events-none absolute bottom-3 left-3 z-50 flex w-64 max-w-[calc(100%_-_1.5rem)] select-none flex-col-reverse rounded-lg bg-black/80 text-xs text-gray-100 shadow-lg">
+    <div className="pointer-events-none absolute bottom-3 left-3 z-50 flex w-64 max-w-[calc(100%_-_1.5rem)] select-none flex-col-reverse rounded-lg bg-black/80 text-xs text-gray-100 shadow-lg @max-[26rem]:bottom-14">
       <button
         type="button"
         aria-expanded={isOpen}
