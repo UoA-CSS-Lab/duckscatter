@@ -19,6 +19,28 @@ interface ValueColumn {
 
 const MAX_HASH = 0xffffffff;
 
+/** フィルターシェーダーの pcgHash と同じ u32 の積・シフトを使う。 */
+function pcgHash(index: number): number {
+  const state = (Math.imul(index, 747796405) + 2891336453) >>> 0;
+  const word = Math.imul((state >>> ((state >>> 28) + 4)) ^ state, 277803737);
+  return ((word >>> 22) ^ word) >>> 0;
+}
+
+/** 描画済みの閾値を四分木の候補だけに適用し、間引かれた点を除外する。 */
+export function passesLod(
+  index: number,
+  size: number,
+  threshold: number,
+  cutoff?: LodSizeCutoff
+): boolean {
+  if (cutoff) {
+    return (
+      size > cutoff.size || (size === cutoff.size && pcgHash(index) <= cutoff.tieHashThreshold)
+    );
+  }
+  return threshold === MAX_HASH || (threshold > 0 && pcgHash(index) <= threshold);
+}
+
 /**
  * SQL でサイズごとに集計した降順の結果を、境界検索用の小さな表にする。
  * DOUBLE 等の値も GPU では f32 になるため、丸めた結果が同じ隣接グループは合算する。

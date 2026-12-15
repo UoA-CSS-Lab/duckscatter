@@ -1,4 +1,5 @@
 import type { BrushBounds } from '../types.js';
+import type { RenderFilterCondition } from '../renderer/point-uniforms.js';
 
 /**
  * 四分木ベースの空間インデックス
@@ -334,7 +335,7 @@ export class SpatialPointIndex {
     thresholdSq: number,
     visibilityFlags: Uint32Array,
     filterColumnData: Float32Array,
-    gpuFilterRanges: { columnIndex: number; min: number; max: number }[],
+    gpuFilterRanges: RenderFilterCondition[],
     isHit?: (index: number, distanceSq: number) => boolean,
     directIds?: number[]
   ): number | null {
@@ -351,7 +352,12 @@ export class SpatialPointIndex {
         const base = index * 4;
         for (const r of gpuFilterRanges) {
           const v = filterColumnData[base + r.columnIndex];
-          if (v < r.min || v > r.max) return false;
+          if (!(v >= r.min && v <= r.max)) return false;
+          // フェード端は範囲内でも透明。矩形検索と違い、ポインターの候補には含めない。
+          if (r.fade && r.fade.width > 0) {
+            if (v === r.min && r.fade.edges !== 'max') return false;
+            if (v === r.max && r.fade.edges !== 'min') return false;
+          }
         }
       }
       return isHit?.(index, distanceSq) ?? true;

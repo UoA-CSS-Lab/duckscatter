@@ -769,13 +769,19 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
   }
 
   /** ホバー履歴に依存せず、入力位置でホバーとクリックを同じ基準で判定する。 */
-  private pickPoint(x: number, y: number): number | null | Promise<number | null> {
-    const view = this.getViewState();
-    if (this.destroyed || !isValidView(view)) return null;
+  private pickPoint(
+    x: number,
+    y: number,
+    view = this.getViewState(),
+    draw = this.gpuLayer.getPickState()
+  ): number | null | Promise<number | null> {
+    if (!this.pointDataReady || this.pointDataPending || !isValidView(view) || !draw.pointAlpha) {
+      return null;
+    }
     const selection = this.gpuLayer.getPickSelection();
     if (selection instanceof Promise) {
-      // ブラシの読み戻し待ちに選択が変わる場合があるので、完了後に現在の状態を参照する。
-      return selection.then(() => this.pickPoint(x, y));
+      // 選択結果を待つ間にパンしても、入力を受けた時点の座標と表示条件で判定する。
+      return selection.then(() => this.pickPoint(x, y, view, draw));
     }
     return this.dataLayer.findNearestPointId(
       x,
@@ -787,9 +793,9 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
       view.panY,
       view.width / view.height,
       10,
-      this.gpuLayer.getPointSizeScale(),
+      draw.pointSizeScale,
       selection,
-      this.gpuLayer.getSelectionStyle()
+      draw
     );
   }
 

@@ -113,14 +113,14 @@ function writeBounds(view: Float32Array, bounds: BrushBounds): void {
   view.set([bounds.minX, bounds.minY, bounds.maxX, bounds.maxY], 0);
 }
 
+export interface DrawFilter extends PointFilterOptions {
+  lodThreshold: number;
+  cutoff?: LodSizeCutoff;
+  filteredDisplayMode: FilteredPointDisplayMode;
+}
+
 /** 表示範囲と LOD を WGSL の FilterUniforms に合わせる。 */
-export function encodeFilterUniforms(
-  options: PointFilterOptions & {
-    lodThreshold: number;
-    cutoff?: LodSizeCutoff;
-    filteredDisplayMode: FilteredPointDisplayMode;
-  }
-): ArrayBuffer {
+export function encodeFilterUniforms(options: DrawFilter): ArrayBuffer {
   const buffer = new ArrayBuffer(FILTER_UNIFORM_SIZE);
   const f = new Float32Array(buffer);
   const u = new Uint32Array(buffer);
