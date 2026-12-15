@@ -33,6 +33,9 @@ Pass a `canvas`, one Parquet source (`dataUrl` or `dataFile`), and a `data` obje
 | `gpu.pointAlpha`, `gpu.pointSizeScale` | Global opacity from 0 to 1 and global size multiplier. Both default to 1. |
 | `gpu.targetRenderTimeMs` | Target GPU processing time for filtering and drawing points. Defaults to `1000 / 60` ms. |
 | `gpu.selection` | Selection fill, size, outline, and dimming. See [Select points](#select-points). |
+| `interaction.wheelZoom` | Zoom around the pointer with a mouse wheel or trackpad. Defaults to `false`. |
+
+Set `interaction: { wheelZoom: true }` in the constructor or call `await plot.update({ interaction: { wheelZoom: true } })`. Small vertical movements produce small changes in zoom, including over labels. Horizontal scrolling alone does not zoom. If you already handle wheel events, remove your handler before enabling this option. Set `wheelZoom` to `false` to restore normal scrolling.
 
 ### Animate the view
 
@@ -219,7 +222,7 @@ Enable instrumentation with `setInstrumentation(true)`. Read `getFrameStats().dr
 | `gpu-filter-uniforms` | The library updated range conditions or the display mode for nonmatching points. |
 | `gpu-render-uniforms` | The library updated rendering settings such as opacity, point scale, or the time target. |
 | `label-layer` | The library updated label data or settings, or synchronized the hover size scale. |
-| `interaction-callbacks` | The library updated interaction callbacks. |
+| `interaction-callbacks` | The library updated interaction callbacks or wheel zoom. |
 
 Set `gpu.targetRenderTimeMs` to choose a GPU time target for filtering and drawing points. DuckScatter adjusts the LOD keep ratio from those measurements. Loading and CPU label drawing add to the total time, and the workload determines the frame rate.
 

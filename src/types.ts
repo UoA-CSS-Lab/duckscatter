@@ -243,7 +243,7 @@ export type ScatterPlotUpdatePath =
   | 'gpu-render-uniforms'
   /** ラベルレイヤーの設定またはデータを更新した */
   | 'label-layer'
-  /** interaction callback を更新した */
+  /** 入力設定またはコールバックを更新した */
   | 'interaction-callbacks';
 
 /** update() の直近実行で使われた CPU/DuckDB/GPU 更新経路 */
@@ -262,7 +262,7 @@ export interface ScatterPlotUpdatePlan {
   gpuRenderUniformUpdate: boolean;
   /** ラベルレイヤーを更新した */
   labelLayerUpdate: boolean;
-  /** interaction callback を更新した */
+  /** 入力設定またはコールバックを更新した */
   interactionUpdate: boolean;
 }
 
@@ -376,6 +376,8 @@ export interface MutedLabelStyle {
 }
 
 export interface InteractionOptions {
+  /** ホイールの移動量に応じてポインター位置を中心にズームする（既定 false）。 */
+  wheelZoom?: boolean;
   /** ポイントがホバーされた時に発火するコールバック */
   onPointHover?: PointHoverCallback;
   /** ラベルがホバーされた時に発火するコールバック */
@@ -397,7 +399,7 @@ export interface ScatterPlotOptions {
   gpu?: GpuOptions;
   /** ラベルレイヤーオプション */
   labels?: LabelOptions;
-  /** インタラクションコールバック */
+  /** 入力操作とコールバックの設定 */
   interaction?: InteractionOptions;
   /** DB接続・データロード後に呼ばれるコールバック（ALTER TABLE等のSQL操作用） */
   onDatabaseReady?: (conn: AsyncDuckDBConnection) => Promise<void>;

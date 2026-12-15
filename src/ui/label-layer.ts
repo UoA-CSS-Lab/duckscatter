@@ -646,7 +646,9 @@ export class LabelLayer {
     labelCanvas.addEventListener(
       'wheel',
       (event) => {
-        this.canvas.dispatchEvent(new WheelEvent('wheel', event));
+        if (event.defaultPrevented) return;
+        // 転送先がズームに使った場合は、元の入力によるページスクロールも止める。
+        if (!this.canvas.dispatchEvent(new WheelEvent('wheel', event))) event.preventDefault();
       },
       { signal, passive: false }
     );

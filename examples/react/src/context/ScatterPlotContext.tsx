@@ -165,6 +165,7 @@ export function ScatterPlotProvider({ children }: { children: ReactNode }) {
             },
           },
           interaction: {
+            wheelZoom: true,
             onPointHover: (data) => {
               if (signal.aborted) return;
               setHover((previous) => ({ ...previous, hoveredPoint: data }));

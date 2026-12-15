@@ -32,6 +32,7 @@ import {
   projectPoint,
   scatterScale,
   unprojectPoint,
+  wheelZoom,
   worldBounds,
 } from './util/view-transform.js';
 
@@ -131,6 +132,7 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
     this.onDatabaseReady = options.onDatabaseReady;
     this.currentGpuWhereConditions = options.data.gpuWhereConditions ?? [];
     this.initialFilteredPointDisplayMode = options.data.filteredPointDisplayMode;
+    if (options.interaction?.wheelZoom) this.setWheelZoom(true);
   }
 
   /**
@@ -492,6 +494,9 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
     }
 
     if (options.interaction !== undefined) {
+      if (options.interaction.wheelZoom !== undefined) {
+        this.setWheelZoom(options.interaction.wheelZoom);
+      }
       this.labelLayer.updateOptions({
         onPointHover: options.interaction?.onPointHover,
         onLabelHover: options.interaction.onLabelHover,
@@ -552,6 +557,25 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
     this.labelLayer.resize(width, height);
     this.render();
   }
+
+  /** ラベル上の入力もこのキャンバスへ転送される。親要素では処理しない。 */
+  private setWheelZoom(enabled: boolean): void {
+    if (enabled && !this.destroyed) {
+      this.canvas.addEventListener('wheel', this.handleWheel, { passive: false });
+    } else {
+      this.canvas.removeEventListener('wheel', this.handleWheel);
+    }
+  }
+
+  private readonly handleWheel = (event: WheelEvent): void => {
+    if (event.defaultPrevented) return;
+    const view = this.getViewState();
+    const target = wheelZoom(view, event, this.canvas.getBoundingClientRect());
+    if (!target) return;
+    // 上下限でもページの縦スクロールには切り替えず、余分な再描画だけを省く。
+    event.preventDefault();
+    if (target.zoom !== view.zoom) this.zoomToPoint(target.zoom, target.x, target.y);
+  };
 
   /**
    * ズームレベルを設定する
@@ -1117,6 +1141,7 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
   async destroy(): Promise<void> {
     this.destroyed = true;
     this.cancelFlyTo();
+    this.setWheelZoom(false);
     this.pointDataReady = false;
     this.emit('destroy', undefined);
     this.removeAllListeners();

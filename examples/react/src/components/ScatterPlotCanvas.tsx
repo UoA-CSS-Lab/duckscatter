@@ -1,6 +1,5 @@
 import { useRef, useEffect, useCallback } from 'react';
 import { useScatterPlot } from '../context/ScatterPlotContext';
-import { wheelZoom } from '../utils/wheelZoom';
 import { HoverInfoDisplay } from './HoverInfoDisplay';
 import { ScaleBar } from './ScaleBar';
 
@@ -33,24 +32,6 @@ export function ScatterPlotCanvas() {
     handleResize();
     return () => window.removeEventListener('resize', handleResize);
   }, [handleResize]);
-
-  // 点とラベルの両方で、ブラウザーが送った元のホイール操作だけを扱う。
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    const container = containerRef.current;
-    if (!canvas || !container || !plot) return;
-
-    const handleWheel = (e: WheelEvent) => {
-      // ラベルから点のキャンバスへ転送された合成イベントや、エラー表示のスクロールは除く。
-      if (!e.isTrusted || !(e.target instanceof HTMLCanvasElement)) return;
-      e.preventDefault();
-      const target = wheelZoom(plot.getViewState(), e, canvas.getBoundingClientRect());
-      if (target) plot.zoomToPoint(target.zoom, target.x, target.y);
-    };
-
-    container.addEventListener('wheel', handleWheel, { passive: false });
-    return () => container.removeEventListener('wheel', handleWheel);
-  }, [plot]);
 
   // ドラッグによるパン。pan() 内部で描画されるので、同じ位置を二重に描かない。
   useEffect(() => {
