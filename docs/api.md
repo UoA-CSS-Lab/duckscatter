@@ -116,7 +116,18 @@ await plot.update({
 
 Omit `min` or `max` to leave that side open. `fade.width` sets how far the fade extends from a finite bound into the matching range, in the column's units. Choose `edges: 'min'`, `'max'`, or `'both'` (the default). A width of zero or less disables fading.
 
-Pass an empty array to clear `whereConditions` or `gpuWhereConditions`. DuckScatter hides nonmatching points by default. Call `setFilteredPointDisplayMode('grayed')` to draw nonmatching points in gray when they pass the viewport and level-of-detail (LOD) checks. Read the mode with `getFilteredPointDisplayMode()`. Use SQL for comparisons that need more precision than float32. [Data contract and numeric precision](data-contract.md)
+Pass an empty array to clear `whereConditions` or `gpuWhereConditions`. Use SQL for comparisons that need more precision than float32. [Data contract and numeric precision](data-contract.md)
+
+DuckScatter hides nonmatching points by default. Call `setFilteredPointDisplayMode('grayed')` to draw them behind matches when they pass the viewport and level-of-detail (LOD) checks. Read the mode with `getFilteredPointDisplayMode()`.
+
+Set `gpu.grayedPointColor` at construction or with `update()` to replace the default gray (`{ r: 0.6, g: 0.6, b: 0.6, a: 0.35 }`). Each component ranges from 0 to 1. The alpha replaces the point's original opacity and is multiplied by `gpu.pointAlpha`. Changing only this color reuses the current filter results.
+
+```typescript
+await plot.update({
+  data: { filteredPointDisplayMode: 'grayed' },
+  gpu: { grayedPointColor: { r: 0.3, g: 0.5, b: 0.8, a: 0.15 } },
+});
+```
 
 `runQuery(sql)` evaluates the predicates you supply. Include the plot's filter conditions to get matching lists or counts. After updating a table used by `sizeSql` or `colorSql`, refresh the plot's attributes with `await plot.update({ data: { reloadPoints: true } })`.
 
