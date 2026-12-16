@@ -95,6 +95,7 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
     this.gpuLayer = new GpuLayer({
       canvas: options.canvas,
       backgroundColor: options.gpu?.backgroundColor,
+      grayedPointColor: options.gpu?.grayedPointColor,
       targetRenderTimeMs: options.gpu?.targetRenderTimeMs,
       pointAlpha: options.gpu?.pointAlpha,
       pointSizeScale: options.gpu?.pointSizeScale,
@@ -472,6 +473,7 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
     if (options.gpu !== undefined) {
       this.gpuLayer.updateOptions({
         backgroundColor: options.gpu?.backgroundColor,
+        grayedPointColor: options.gpu.grayedPointColor,
         targetRenderTimeMs: options.gpu.targetRenderTimeMs,
         pointAlpha: options.gpu?.pointAlpha,
         pointSizeScale: options.gpu?.pointSizeScale,
@@ -1047,7 +1049,7 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
 
   /**
    * フィルターされたポイントの表示モードを設定する
-   * @param mode 'hidden'（非表示）または 'grayed'（灰色表示）
+   * @param mode 'hidden'（非表示）または 'grayed'（grayedPointColor で表示）
    */
   setFilteredPointDisplayMode(mode: FilteredPointDisplayMode): void {
     this.gpuLayer.setFilteredPointDisplayMode(mode);

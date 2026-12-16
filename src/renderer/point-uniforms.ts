@@ -1,10 +1,10 @@
 import { MAX_GPU_FILTER_COLUMNS } from '../constants.js';
-import type { BrushBounds, FilteredPointDisplayMode, SelectionStyle } from '../types.js';
+import type { BrushBounds, Color4f, FilteredPointDisplayMode, SelectionStyle } from '../types.js';
 import type { LodSizeCutoff } from '../data/lod.js';
 import { selectionMetrics } from '../util/point.js';
 
 /** WGSL の Uniforms、FilterUniforms、BrushUniforms のサイズ（byte）。 */
-export const RENDER_UNIFORM_SIZE = 176;
+export const RENDER_UNIFORM_SIZE = 192;
 export const FILTER_UNIFORM_SIZE = 80;
 export const BRUSH_UNIFORM_SIZE = 80;
 
@@ -48,6 +48,7 @@ interface RenderUniformOptions {
   zoomScale: number;
   width: number;
   height: number;
+  grayedPointColor: Color4f;
   pointAlpha: number;
   pointSizeScale: number;
   filters: FilterRanges;
@@ -78,6 +79,9 @@ export function encodeRenderUniforms(options: RenderUniformOptions): ArrayBuffer
   u[38] = Number(selectionMetrics(options.selection).outline > 0 && f[23] === 1);
   const rgb = options.recededColor;
   f.set(rgb ? [rgb[0] / 255, rgb[1] / 255, rgb[2] / 255] : [-1, -1, -1], 39);
+  // WGSL の vec4 は 16 バイト境界に揃えるため、42・43 は空ける。
+  const { r, g, b, a } = options.grayedPointColor;
+  f.set([r, g, b, a], 44);
   return buffer;
 }
 

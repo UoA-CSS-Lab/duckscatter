@@ -295,6 +295,8 @@ export interface GpuOptions {
   targetRenderTimeMs?: number;
   /** 背景色（デフォルト: 透明な黒） */
   backgroundColor?: Color4f;
+  /** 'grayed' で表示するフィルター不一致点の色。既定は RGBA (0.6, 0.6, 0.6, 0.35)。 */
+  grayedPointColor?: Color4f;
   /** グローバル透明度 (0.0-1.0, デフォルト: 1.0) */
   pointAlpha?: number;
   /** グローバルサイズスケール (デフォルト: 1.0) */

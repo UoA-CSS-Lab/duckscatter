@@ -96,6 +96,8 @@ export interface GpuLayerOptions {
   canvas: HTMLCanvasElement;
   /** 背景色（デフォルト: 透明な黒） */
   backgroundColor?: Color4f;
+  /** フィルター不一致点を 'grayed' で描くときの色 */
+  grayedPointColor?: Color4f;
   /** 自動 LOD の目標 GPU 処理時間 (ms、既定 1000 / 60)。 */
   targetRenderTimeMs?: number;
   /** グローバル透明度 (0.0-1.0, デフォルト: 1.0) */
@@ -236,6 +238,7 @@ export class GpuLayer {
 
   /** フィルターされたポイントの表示モード */
   private filteredPointDisplayMode: FilteredPointDisplayMode = 'hidden';
+  private grayedPointColor: Color4f;
 
   /** 全ポイント数 */
   private totalPointCount: number = 0;
@@ -293,6 +296,7 @@ export class GpuLayer {
     this.canvas = options.canvas;
     this.context = new WebGPUContext(options.onError);
     this.backgroundColor = options.backgroundColor ?? { r: 0, g: 0, b: 0, a: 0 };
+    this.grayedPointColor = options.grayedPointColor ?? { r: 0.6, g: 0.6, b: 0.6, a: 0.35 };
     this.adaptiveLod = new AdaptiveLodController(options.targetRenderTimeMs);
     this.pointAlpha = Math.max(0, Math.min(1, options.pointAlpha ?? 1.0));
     this.pointSizeScale = Math.max(0.01, options.pointSizeScale ?? 1.0);
@@ -926,15 +930,11 @@ export class GpuLayer {
     return Math.floor(0xffffffff * this.adaptiveLod.keepRatio);
   }
 
-  /**
-   * ユニフォームを更新する
-   */
-  updateUniforms(): void {
+  /** 色だけの更新では描画用の uniform を書き換え、絞り込み結果を再利用する。 */
+  updateUniforms(scope: 'all' | 'render' = 'all'): void {
     if (!this.context.device || !this.renderUniformBuffer || !this.computeUniformBuffer) {
       return;
     }
-
-    this.filterResultValid = false;
 
     const filters = packFilterRanges(this.gpuFilterConditions);
     const renderUniformData = encodeRenderUniforms({
@@ -942,6 +942,7 @@ export class GpuLayer {
       zoomScale: Math.pow(this.zoom, 0.3),
       width: this.canvas.width,
       height: this.canvas.height,
+      grayedPointColor: this.grayedPointColor,
       pointAlpha: this.pointAlpha,
       pointSizeScale: this.pointSizeScale,
       filters,
@@ -976,6 +977,9 @@ export class GpuLayer {
         encodeRenderPassUniforms(renderUniformData, 'filtered')
       );
     }
+
+    if (scope === 'render') return;
+    this.filterResultValid = false;
 
     // GPU の境界値はビュー行列と同じ倍率から求める。
     const scaleX = this.zoom / (this.canvas.width / this.canvas.height);
@@ -1163,7 +1167,7 @@ export class GpuLayer {
           offPass.setPipeline(this.renderPipeline);
           offPass.setVertexBuffer(0, this.quadVertexBuffer);
           offPass.setIndexBuffer(this.indexBuffer!, 'uint16');
-          // 時間フィルタの灰色層（grayedMode=1）も受動なので、ここで累積してクランプ対象にする
+          // フィルター不一致点（grayedMode=1）も受動なので、ここで累積してクランプ対象にする
           // （main へ直接描くと composite を迂回し、密集で不透明化してしまう）。背面なので先に描く。
           if (isGrayed) {
             offPass.setBindGroup(0, this.filteredRenderBindGroup);
@@ -1174,7 +1178,7 @@ export class GpuLayer {
           offPass.drawIndexedIndirect(this.indirectBuffer, 0);
           offPass.end();
         }
-        // 2) main: 背景クリア → 受動層(時間フィルタ灰色＋dim/gray を累積済み)を clamp 合成 → 焦点層(renderMode=2)。
+        // 2) main: 背景クリア → 受動層を clamp 合成 → 焦点層(renderMode=2)。
         {
           const textureView = this.context.context.getCurrentTexture().createView();
           const mainPass = commandEncoder.beginRenderPass({
@@ -1195,7 +1199,7 @@ export class GpuLayer {
               },
             ],
           });
-          // 受動層オフスクリーン（時間フィルタ灰色＋dim/gray を累積済み）を clamp 合成（フルスクリーン三角形）。
+          // 不一致点も含めた受動層をフルスクリーン三角形で合成する。
           mainPass.setPipeline(this.compositePipeline!);
           mainPass.setBindGroup(0, this.compositeBindGroup!);
           mainPass.draw(3);
@@ -1237,7 +1241,7 @@ export class GpuLayer {
         renderPass.setVertexBuffer(0, this.quadVertexBuffer);
         renderPass.setIndexBuffer(this.indexBuffer!, 'uint16');
 
-        // フィルター済みポイント（灰色）を先に描画（背面）
+        // フィルター不一致点を先に描画（背面）
         if (isGrayed) {
           renderPass.setBindGroup(0, this.filteredRenderBindGroup);
           renderPass.drawIndexedIndirect(this.filteredIndirectBuffer, 0);
@@ -1483,6 +1487,9 @@ export class GpuLayer {
     if (options.backgroundColor !== undefined) {
       this.backgroundColor = options.backgroundColor;
     }
+    if (options.grayedPointColor !== undefined) {
+      this.grayedPointColor = options.grayedPointColor;
+    }
     if (
       options.targetRenderTimeMs !== undefined &&
       options.targetRenderTimeMs !== this.adaptiveLod.targetRenderTimeMs
@@ -1515,6 +1522,8 @@ export class GpuLayer {
       // 点のサイズや描画パスが変わったら、以前の試行で決めた LOD の上下限を再利用しない。
       this.invalidateTiming();
       this.updateUniforms();
+    } else if (options.grayedPointColor !== undefined) {
+      this.updateUniforms('render');
     }
   }
 

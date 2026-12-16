@@ -222,6 +222,7 @@ struct Uniforms {
   recededR: f32,                    // 受動とみなす予約色 RGB（負で無効＝色ベース判定なし）
   recededG: f32,
   recededB: f32,
+  grayedPointColor: vec4<f32>,      // フィルター不一致点の塗り色と不透明度
 }
 
 struct VertexOutput {
@@ -323,15 +324,15 @@ fn vertexMain(
   let zoomScale = uniforms.zoomScale;
 
   let selectionActive = isSelectionActive();
-  // 選択点の塗りと輪郭は Canvas 2D に任せる。フィルター不一致の灰色表示は残す。
+  // 選択点の塗りと輪郭は Canvas 2D に任せる。フィルター不一致点の表示は残す。
   if (uniforms.grayedMode <= 0.5 && selectionActive && isSelected(pointIdx)) {
     output.position = vec4<f32>(2.0, 2.0, 0.0, 1.0);
     return output;
   }
 
   if (uniforms.grayedMode > 0.5) {
-    output.color = vec4<f32>(0.6, 0.6, 0.6, 0.35);
-    output.isReceded = 1.0; // 時間フィルタ層（grayed）も受動扱い
+    output.color = uniforms.grayedPointColor;
+    output.isReceded = 1.0; // 指定色にかかわらず、不一致点は受動層で描く。
   } else {
     let color = unpackColor(point.color);
     let dim = selectionActive && !isHovered(pointIdx);
