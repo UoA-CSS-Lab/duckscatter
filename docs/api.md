@@ -196,6 +196,8 @@ Brushing uses the same style. Clearing hover leaves the selection intact. Points
 
 Register `interaction.onPointHover` or `interaction.onLabelHover` to update a tooltip or list when hover changes. To control hover from that list or another view, use the methods below.
 
+The single-point hover marker uses the point's original RGB color at full opacity, regardless of the point's alpha or `gpu.pointAlpha`. Set the outline color and width separately in `labels.hoverOutlineOptions`.
+
 Pointer hover and clicks use the same hit test. Labels take precedence. The nearest selected point under the pointer wins, even if LOD would skip it or an unselected point is closer. Otherwise, the nearest matching point drawn by WebGPU wins. Both searches exclude filter failures, fully transparent points, and zero-size points.
 
 The hit radius includes `selectedSizeAddition` and the outline, with a minimum of 10 drawing-buffer pixels. At the canvas edge, the point or its outline must overlap the canvas. The extra hit area alone does not count.
