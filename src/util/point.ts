@@ -1,13 +1,19 @@
 import type { Color4f, SelectionStyle } from '../types.js';
 
-/** 選択点の半径の加算幅と外側の線幅。どちらもズームに依存しない描画バッファーのピクセル数。 */
-export function selectionMetrics(style?: Required<SelectionStyle>) {
+/** 選択点の描画とヒット判定で、塗りの可視性と描画バッファー上の幅を共有する。 */
+export function selectionAppearance(style?: Required<SelectionStyle>, pointAlpha = 1) {
+  const color = style?.highlightSelected ? style.selectedColor : null;
+  // 既定の強調だけは点の alpha と全体の pointAlpha を無視する。フィルターのフェードは別途適用する。
+  const fillAlpha = style?.highlightSelected && !color ? 1 : pointAlpha;
   const addition = style?.highlightSelected ? style.selectedSizeAddition : 0;
-  const width = style?.selectedOutlineWidth ?? 0;
+  const width =
+    style && pointAlpha > 0 && style.selectedOutlineColor.a > 0 ? style.selectedOutlineWidth : 0;
   return {
+    color,
+    fillAlpha,
+    visible: fillAlpha > 0 && (!color || color.a > 0),
     addition: Number.isFinite(addition) && addition > 0 ? addition : 0,
-    outline:
-      style && style.selectedOutlineColor.a > 0 && Number.isFinite(width) && width > 0 ? width : 0,
+    outline: Number.isFinite(width) && width > 0 ? width : 0,
   };
 }
 

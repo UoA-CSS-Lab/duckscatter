@@ -210,8 +210,8 @@ export interface BrushOptions {
 
 /** selection mask の描画スタイル */
 export interface SelectionStyle {
-  /** 選択済みポイントの色（未指定時は黄色系の強調色） */
-  selectedColor?: Color4f;
+  /** 強調時の塗り色。既定は各点の元の RGB を不透明に描く。null で色の上書きを解除する。 */
+  selectedColor?: Color4f | null;
   /** selection 有効時の非選択ポイント alpha 係数（0.0-1.0、既定 0.25） */
   unselectedAlpha?: number;
   /** 強調時にズーム補正後の半径に加える描画バッファーのピクセル数（既定 3、0 で拡大なし）。 */

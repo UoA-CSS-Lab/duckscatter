@@ -172,9 +172,17 @@ const selectedCount = await plot.getSelectionCount();
 
 `BrushOptions.mode` can be `replace` (default), `add`, `subtract`, or `toggle`. `target: 'filtered-data'` (default) considers points matching both SQL and GPU conditions before LOD. Set `target: 'all-data'` to consider every input point.
 
-Set the style in `gpu.selection` or call `setSelectionStyle(style)`. By default, selected points turn yellow (`selectedColor`), gain 3 drawing-buffer pixels in radius (`selectedSizeAddition`), and have no outline. Other points dim to `0.25` of their normal opacity (`unselectedAlpha`).
+Set the style in `gpu.selection` or call `setSelectionStyle(style)`. By default, selected points keep their original RGB colors at full opacity, gain 3 drawing-buffer pixels in radius (`selectedSizeAddition`), and have no outline. This fill ignores both the point's alpha and `gpu.pointAlpha`, even if either is zero. Filter fades still apply. Other points dim to `0.25` of their normal opacity (`unselectedAlpha`).
 
-`selectedSizeAddition` replaces `selectedSizeScale`. Choose a pixel count, not a multiplier. DuckScatter adds it after applying `gpu.pointSizeScale` and zoom, so a 1 px radius becomes 4 px and a 10 px radius becomes 13 px by default. Use `selectedSizeAddition: 0` to change only the fill color. With `highlightSelected: false`, the point keeps its original fill and radius.
+Set `selectedColor` to give all selected points the same RGBA color. `gpu.pointAlpha` still scales the opacity of an explicit color and of the outline. For example, to restore the yellow used in 3.0.0:
+
+```typescript
+plot.setSelectionStyle({ selectedColor: { r: 1, g: 0.85, b: 0.2, a: 1 } });
+```
+
+Partial updates preserve the override. Call `plot.setSelectionStyle({ selectedColor: null })` to return to each point's own RGB.
+
+`selectedSizeAddition` replaces `selectedSizeScale`. Choose a pixel count, not a multiplier. DuckScatter adds it after applying `gpu.pointSizeScale` and zoom, so a 1 px radius becomes 4 px and a 10 px radius becomes 13 px by default. Use `selectedSizeAddition: 0` to change only the fill. With `highlightSelected: false`, the point keeps its original color, opacity, and radius.
 
 To outline selected points without changing any fills, sizes, or brightness:
 

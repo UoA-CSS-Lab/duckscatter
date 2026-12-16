@@ -1,7 +1,7 @@
 import type { DataLayer } from '../data/data-layer.js';
 import type { SelectionMask } from '../renderer/gpu-layer.js';
 import type { Color4f, ScatterPlotView, SelectionStyle } from '../types.js';
-import { pointFillRadius, selectionMetrics } from '../util/point.js';
+import { pointFillRadius, selectionAppearance } from '../util/point.js';
 import { isValidView, worldToScreen } from '../util/view-transform.js';
 
 interface SelectionPaint {
@@ -26,13 +26,13 @@ export function drawSelectedPoints(
   mask: SelectionMask,
   { style, pointAlpha, pointSizeScale }: SelectionPaint
 ): void {
-  if (!isValidView(view) || !pointAlpha) return;
-  if (style.highlightSelected && !(style.selectedColor.a > 0)) return;
+  if (!isValidView(view)) return;
+  const { color, fillAlpha, visible, addition, outline } = selectionAppearance(style, pointAlpha);
+  if (!visible) return;
   const { width, height, zoom, panX, panY } = view;
-  const { addition, outline } = selectionMetrics(style);
   const scale = pointSizeScale * Math.pow(zoom, 0.3);
   ctx.save();
-  if (style.highlightSelected) ctx.fillStyle = cssColor(style.selectedColor);
+  if (color) ctx.fillStyle = cssColor(color);
   if (outline) {
     ctx.strokeStyle = cssColor(style.selectedOutlineColor);
     ctx.lineWidth = outline;
@@ -46,14 +46,16 @@ export function drawSelectedPoints(
     const outer = radius + stroke;
     if (p.x <= -outer || p.y <= -outer || p.x >= width + outer || p.y >= height + outer) return;
 
-    ctx.globalAlpha = pointAlpha * fade;
-    if (!style.highlightSelected) {
-      ctx.fillStyle = `rgba(${(argb >>> 16) & 255}, ${(argb >>> 8) & 255}, ${argb & 255}, ${(argb >>> 24) / 255})`;
+    ctx.globalAlpha = fillAlpha * fade;
+    if (!color) {
+      const alpha = style.highlightSelected ? 1 : (argb >>> 24) / 255;
+      ctx.fillStyle = `rgba(${(argb >>> 16) & 255}, ${(argb >>> 8) & 255}, ${argb & 255}, ${alpha})`;
     }
     ctx.beginPath();
     ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
     ctx.fill();
     if (stroke) {
+      ctx.globalAlpha = pointAlpha * fade;
       // Canvas は線の中心を指定するので、塗りを覆わないよう半幅だけ外へずらす。
       ctx.beginPath();
       ctx.arc(p.x, p.y, radius + stroke / 2, 0, Math.PI * 2);
