@@ -172,7 +172,9 @@ const selectedCount = await plot.getSelectionCount();
 
 `BrushOptions.mode` can be `replace` (default), `add`, `subtract`, or `toggle`. `target: 'filtered-data'` (default) considers points matching both SQL and GPU conditions before LOD. Set `target: 'all-data'` to consider every input point.
 
-Set the style in `gpu.selection` or call `setSelectionStyle(style)`. By default, selected points turn yellow (`selectedColor`), grow by `1.35` (`selectedSizeScale`), and have no outline. Other points dim to `0.25` of their normal opacity (`unselectedAlpha`).
+Set the style in `gpu.selection` or call `setSelectionStyle(style)`. By default, selected points turn yellow (`selectedColor`), gain 3 drawing-buffer pixels in radius (`selectedSizeAddition`), and have no outline. Other points dim to `0.25` of their normal opacity (`unselectedAlpha`).
+
+`selectedSizeAddition` replaces `selectedSizeScale`. Choose a pixel count, not a multiplier. DuckScatter adds it after applying `gpu.pointSizeScale` and zoom, so a 1 px radius becomes 4 px and a 10 px radius becomes 13 px by default. Use `selectedSizeAddition: 0` to change only the fill color. With `highlightSelected: false`, the point keeps its original fill and radius.
 
 To outline selected points without changing any fills, sizes, or brightness:
 
@@ -194,9 +196,11 @@ Brushing uses the same style. Clearing hover leaves the selection intact. Points
 
 Register `interaction.onPointHover` or `interaction.onLabelHover` to update a tooltip or list when hover changes. To control hover from that list or another view, use the methods below.
 
+The single-point hover marker uses the point's original RGB color at full opacity, regardless of the point's alpha or `gpu.pointAlpha`. Set the outline color and width separately in `labels.hoverOutlineOptions`.
+
 Pointer hover and clicks use the same hit test. Labels take precedence. The nearest selected point under the pointer wins, even if LOD would skip it or an unselected point is closer. Otherwise, the nearest matching point drawn by WebGPU wins. Both searches exclude filter failures, fully transparent points, and zero-size points.
 
-The hit radius includes selection scaling and the outline, with a minimum of 10 drawing-buffer pixels. At the canvas edge, the point or its outline must overlap the canvas. The extra hit area alone does not count.
+The hit radius includes `selectedSizeAddition` and the outline, with a minimum of 10 drawing-buffer pixels. At the canvas edge, the point or its outline must overlap the canvas. The extra hit area alone does not count.
 
 ```typescript
 plot.on('pointclick', ({ pointId, event }) => {

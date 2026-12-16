@@ -67,7 +67,7 @@ const BRUSH_MODE_CODE: Record<SelectionBrushMode, number> = {
 const DEFAULT_SELECTION_STYLE: Required<SelectionStyle> = {
   selectedColor: { r: 1.0, g: 0.85, b: 0.2, a: 1.0 },
   unselectedAlpha: 0.25,
-  selectedSizeScale: 1.35,
+  selectedSizeAddition: 3,
   selectedOutlineColor: { r: 1, g: 1, b: 1, a: 1 },
   selectedOutlineWidth: 0,
   highlightSelected: true,
@@ -309,7 +309,8 @@ export class GpuLayer {
     return {
       selectedColor: style?.selectedColor ?? DEFAULT_SELECTION_STYLE.selectedColor,
       unselectedAlpha: style?.unselectedAlpha ?? DEFAULT_SELECTION_STYLE.unselectedAlpha,
-      selectedSizeScale: style?.selectedSizeScale ?? DEFAULT_SELECTION_STYLE.selectedSizeScale,
+      selectedSizeAddition:
+        style?.selectedSizeAddition ?? DEFAULT_SELECTION_STYLE.selectedSizeAddition,
       selectedOutlineColor:
         style?.selectedOutlineColor ?? DEFAULT_SELECTION_STYLE.selectedOutlineColor,
       selectedOutlineWidth:

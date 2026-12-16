@@ -214,8 +214,8 @@ export interface SelectionStyle {
   selectedColor?: Color4f;
   /** selection 有効時の非選択ポイント alpha 係数（0.0-1.0、既定 0.25） */
   unselectedAlpha?: number;
-  /** 選択済みポイントのサイズ倍率（既定 1.35、highlightSelected が true のときのみ適用） */
-  selectedSizeScale?: number;
+  /** 強調時にズーム補正後の半径に加える描画バッファーのピクセル数（既定 3、0 で拡大なし）。 */
+  selectedSizeAddition?: number;
   /** 選択点の外周に描く輪郭の色（RGBA 各 0〜1、既定は白）。 */
   selectedOutlineColor?: Color4f;
   /** 輪郭の太さ（描画バッファーのピクセル数、既定は 0 で無効）。ズームで変化しない。 */

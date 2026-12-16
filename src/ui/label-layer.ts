@@ -577,8 +577,9 @@ export class LabelLayer {
     this.labelContext.beginPath();
     this.labelContext.arc(screenX, screenY, screenRadius, 0, Math.PI * 2);
 
-    const color = getPointColor(this.hoveredPoint);
-    this.labelContext.fillStyle = `rgba(${Math.round(color.r * 255)}, ${Math.round(color.g * 255)}, ${Math.round(color.b * 255)}, ${Math.round(color.a * 255)})`;
+    // ホバー中の点は元の RGB を使い、点の不透明度にかかわらず不透明に塗る。
+    const { r, g, b } = getPointColor(this.hoveredPoint);
+    this.labelContext.fillStyle = `rgb(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)})`;
     this.labelContext.fill();
 
     this.labelContext.strokeStyle = this.hoverOutlineOptions.color ?? 'black';
