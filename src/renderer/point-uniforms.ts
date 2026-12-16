@@ -1,7 +1,7 @@
 import { MAX_GPU_FILTER_COLUMNS } from '../constants.js';
 import type { BrushBounds, Color4f, FilteredPointDisplayMode, SelectionStyle } from '../types.js';
 import type { LodSizeCutoff } from '../data/lod.js';
-import { selectionMetrics } from '../util/point.js';
+import { selectionAppearance } from '../util/point.js';
 
 /** WGSL の Uniforms、FilterUniforms、BrushUniforms のサイズ（byte）。 */
 export const RENDER_UNIFORM_SIZE = 192;
@@ -76,7 +76,8 @@ export function encodeRenderUniforms(options: RenderUniformOptions): ArrayBuffer
   // 選択点本体は Canvas で描き、GPU には背景の減衰に必要な設定だけを渡す。
   f[36] = options.forceSelectionActive ? 1 : 0;
   u[37] = options.clampReceded ? 2 : 0;
-  u[38] = Number(selectionMetrics(options.selection).outline > 0 && f[23] === 1);
+  const { outline } = selectionAppearance(options.selection, options.pointAlpha);
+  u[38] = Number(outline > 0 && f[23] === 1);
   const rgb = options.recededColor;
   f.set(rgb ? [rgb[0] / 255, rgb[1] / 255, rgb[2] / 255] : [-1, -1, -1], 39);
   // WGSL の vec4 は 16 バイト境界に揃えるため、42・43 は空ける。

@@ -63,9 +63,9 @@ const BRUSH_MODE_CODE: Record<SelectionBrushMode, number> = {
   subtract: 2,
   toggle: 3,
 };
-/** 既定の selection 描画スタイル（黄系の強調色） */
+/** 既定では選択しても各点の色を保つ。 */
 const DEFAULT_SELECTION_STYLE: Required<SelectionStyle> = {
-  selectedColor: { r: 1.0, g: 0.85, b: 0.2, a: 1.0 },
+  selectedColor: null,
   unselectedAlpha: 0.25,
   selectedSizeAddition: 3,
   selectedOutlineColor: { r: 1, g: 1, b: 1, a: 1 },

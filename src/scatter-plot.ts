@@ -783,7 +783,7 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
     view = this.getViewState(),
     draw = this.gpuLayer.getPickState()
   ): number | null | Promise<number | null> {
-    if (!this.pointDataReady || this.pointDataPending || !isValidView(view) || !draw.pointAlpha) {
+    if (!this.pointDataReady || this.pointDataPending || !isValidView(view)) {
       return null;
     }
     const selection = this.gpuLayer.getSelectionMask();

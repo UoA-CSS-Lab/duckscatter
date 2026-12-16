@@ -16,7 +16,7 @@ import { PointPacker, type PointCoordinates } from './point-packing.js';
 import { createLodSizeDistribution, passesLod, type LodSizeDistribution } from './lod.js';
 import { GPU_FILTER_COLUMN_COMPONENTS, MAX_GPU_FILTER_COLUMNS } from '../constants.js';
 import { screenToWorld, worldBounds } from '../util/view-transform.js';
-import { pointFillRadius, selectionMetrics } from '../util/point.js';
+import { pointFillRadius, selectionAppearance } from '../util/point.js';
 
 /**
  * DataLayerの設定オプション
@@ -610,7 +610,7 @@ export class DataLayer {
     selection?: SelectionMask | null,
     draw?: ReturnType<GpuLayer['getPickState']>
   ): number | null {
-    if (!this.spatialIndex.isBuilt() || draw?.pointAlpha === 0) {
+    if (!this.spatialIndex.isBuilt()) {
       return null;
     }
 
@@ -621,9 +621,11 @@ export class DataLayer {
     const pixelToWorld = (2 * aspectRatio) / (canvasWidth * zoom);
     const minimumRadius = thresholdPixels * pixelToWorld;
     const style = draw?.style;
+    const pointAlpha = draw?.pointAlpha ?? 1;
     // GPU の点半径と同じサイズ倍率・ズーム補正を使う。小さい点には従来の余白を残す。
     const sizeToWorld = pointSizeScale * Math.pow(zoom, 0.3) * pixelToWorld;
     const search = (selectedOnly: boolean, addition = 0, outline = 0) => {
+      const useOriginalAlpha = !selectedOnly || !style?.highlightSelected;
       const maxRadius = this.maxPointSize * sizeToWorld + addition + outline;
       const threshold = Math.max(minimumRadius, maxRadius);
       return this.spatialIndex.findNearest(
@@ -648,10 +650,7 @@ export class DataLayer {
           const y = this.pointsCache.yArr[index];
           if (distSqToBounds(viewport, x, y) >= radius * radius) return false;
 
-          // 透明な選択点を先に拾うと、背後の表示点までクリックできなくなる。
-          if (selectedOnly && style?.highlightSelected) {
-            if (!(style.selectedColor.a > 0)) return false;
-          } else if (this.pointColors[index] >>> 24 === 0) return false;
+          if (useOriginalAlpha && this.pointColors[index] >>> 24 === 0) return false;
           // Canvas の選択点には GPU の描画リストも LOD も適用しない。
           if (selectedOnly) return true;
           if ((selection || draw?.forceSelectionActive) && style?.unselectedAlpha === 0) {
@@ -674,11 +673,13 @@ export class DataLayer {
 
     // 非選択点の距離で枝刈りすると、その奥に重なる選択点を見落とす。先に選択点だけで探す。
     if (selection) {
-      const { addition, outline } = selectionMetrics(style);
-      const hit = search(true, addition * pixelToWorld, outline * pixelToWorld);
-      if (hit !== null) return hit;
+      const { visible, addition, outline } = selectionAppearance(style, pointAlpha);
+      if (visible) {
+        const hit = search(true, addition * pixelToWorld, outline * pixelToWorld);
+        if (hit !== null) return hit;
+      }
     }
-    return search(false);
+    return pointAlpha > 0 ? search(false) : null;
   }
 
   async findNearestPoint(
