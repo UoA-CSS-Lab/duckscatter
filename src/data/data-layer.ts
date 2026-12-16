@@ -16,7 +16,7 @@ import { PointPacker, type PointCoordinates } from './point-packing.js';
 import { createLodSizeDistribution, passesLod, type LodSizeDistribution } from './lod.js';
 import { GPU_FILTER_COLUMN_COMPONENTS, MAX_GPU_FILTER_COLUMNS } from '../constants.js';
 import { screenToWorld, worldBounds } from '../util/view-transform.js';
-import { selectionMetrics } from '../util/point.js';
+import { pointFillRadius, selectionMetrics } from '../util/point.js';
 
 /**
  * DataLayerの設定オプション
@@ -623,8 +623,9 @@ export class DataLayer {
     const style = draw?.style;
     // GPU の点半径と同じサイズ倍率・ズーム補正を使う。小さい点には従来の余白を残す。
     const sizeToWorld = pointSizeScale * Math.pow(zoom, 0.3) * pixelToWorld;
-    const search = (selectedOnly: boolean, scale: number, outline: number) => {
-      const threshold = Math.max(minimumRadius, this.maxPointSize * scale + outline);
+    const search = (selectedOnly: boolean, addition = 0, outline = 0) => {
+      const maxRadius = this.maxPointSize * sizeToWorld + addition + outline;
+      const threshold = Math.max(minimumRadius, maxRadius);
       return this.spatialIndex.findNearest(
         worldX,
         worldY,
@@ -638,7 +639,7 @@ export class DataLayer {
           if (selection && Boolean(selection.flags[word] & mask) !== selectedOnly) return false;
           // 最大サイズは枝の探索範囲にだけ使い、各候補は自分の半径で判定する。
           const size = this.pointSizes[index];
-          const fill = Math.abs(size * scale);
+          const fill = pointFillRadius(size, sizeToWorld, addition);
           const radius = fill + (size > 0 ? outline : 0);
           if (!fill || distanceSq >= Math.max(minimumRadius, radius) ** 2) return false;
 
@@ -673,11 +674,11 @@ export class DataLayer {
 
     // 非選択点の距離で枝刈りすると、その奥に重なる選択点を見落とす。先に選択点だけで探す。
     if (selection) {
-      const { multiplier, outline } = selectionMetrics(style);
-      const hit = search(true, sizeToWorld * multiplier, outline * pixelToWorld);
+      const { addition, outline } = selectionMetrics(style);
+      const hit = search(true, addition * pixelToWorld, outline * pixelToWorld);
       if (hit !== null) return hit;
     }
-    return search(false, sizeToWorld, 0);
+    return search(false);
   }
 
   async findNearestPoint(

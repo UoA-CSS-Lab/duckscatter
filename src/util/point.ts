@@ -1,13 +1,20 @@
 import type { Color4f, SelectionStyle } from '../types.js';
 
-/** 選択点の描画とヒット判定に使う倍率と外側の線幅。線幅にはズームを掛けない。 */
+/** 選択点の半径の加算幅と外側の線幅。どちらもズームに依存しない描画バッファーのピクセル数。 */
 export function selectionMetrics(style?: Required<SelectionStyle>) {
+  const addition = style?.highlightSelected ? style.selectedSizeAddition : 0;
   const width = style?.selectedOutlineWidth ?? 0;
   return {
-    multiplier: style?.highlightSelected ? style.selectedSizeScale : 1,
+    addition: Number.isFinite(addition) && addition > 0 ? addition : 0,
     outline:
       style && style.selectedOutlineColor.a > 0 && Number.isFinite(width) && width > 0 ? width : 0,
   };
+}
+
+/** 倍率を適用してから半径を加算する。サイズ 0 の非表示点は選択しても復活させない。 */
+export function pointFillRadius(size: number, scale: number, addition: number): number {
+  const base = Math.abs(size * scale);
+  return base > 0 && Number.isFinite(base) ? base + addition : 0;
 }
 
 /**
