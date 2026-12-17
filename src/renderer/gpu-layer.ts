@@ -98,6 +98,8 @@ export interface GpuLayerOptions {
   backgroundColor?: Color4f;
   /** フィルター不一致点を 'grayed' で描くときの色 */
   grayedPointColor?: Color4f;
+  /** 自動 LOD による間引きの有無（既定 true）。 */
+  lodEnabled?: boolean;
   /** 自動 LOD の目標 GPU 処理時間 (ms、既定 1000 / 60)。 */
   targetRenderTimeMs?: number;
   /** グローバル透明度 (0.0-1.0, デフォルト: 1.0) */
@@ -244,6 +246,7 @@ export class GpuLayer {
   private totalPointCount: number = 0;
   /** 背景色 */
   private backgroundColor: Color4f = { r: 0, g: 0, b: 0, a: 0 };
+  private lodEnabled: boolean;
   /** 目標時間に合わせて、点を残す割合を自動調整する。 */
   private readonly adaptiveLod: AdaptiveLodController;
   private frameTimer: GpuFrameTimer | null = null;
@@ -297,6 +300,7 @@ export class GpuLayer {
     this.context = new WebGPUContext(options.onError);
     this.backgroundColor = options.backgroundColor ?? { r: 0, g: 0, b: 0, a: 0 };
     this.grayedPointColor = options.grayedPointColor ?? { r: 0.6, g: 0.6, b: 0.6, a: 0.35 };
+    this.lodEnabled = options.lodEnabled ?? true;
     this.adaptiveLod = new AdaptiveLodController(options.targetRenderTimeMs);
     this.pointAlpha = Math.max(0, Math.min(1, options.pointAlpha ?? 1.0));
     this.pointSizeScale = Math.max(0.01, options.pointSizeScale ?? 1.0);
@@ -1055,8 +1059,8 @@ export class GpuLayer {
 
   render(): void {
     if (this.disposed) return;
-    // 外部から描画を要求されたら再調整を許す。静止後の自動描画は有限回で止める。
-    this.refinementFramesRemaining = MAX_REFINEMENT_FRAMES;
+    // LOD 無効時も GPU 時間は計測するが、保持率の調整とそのための再描画は行わない。
+    this.refinementFramesRemaining = this.lodEnabled ? MAX_REFINEMENT_FRAMES : 0;
     if (this.refinementFrame !== null) cancelAnimationFrame(this.refinementFrame);
     this.refinementFrame = null;
     this.renderFrame();
@@ -1498,6 +1502,12 @@ export class GpuLayer {
       this.adaptiveLod.setTargetRenderTimeMs(options.targetRenderTimeMs);
       needsUniformUpdate = true;
     }
+    if (options.lodEnabled !== undefined && options.lodEnabled !== this.lodEnabled) {
+      // 無効化で全点に戻し、再有効化では切り替え前の負荷を引き継がずに計測を始める。
+      this.lodEnabled = options.lodEnabled;
+      this.adaptiveLod.reset();
+      needsUniformUpdate = true;
+    }
     if (options.pointAlpha !== undefined) {
       this.pointAlpha = Math.max(0, Math.min(1, options.pointAlpha));
       needsUniformUpdate = true;
@@ -1856,6 +1866,7 @@ export class GpuLayer {
       drawnCount: this.statDrawn,
       drawnCountStatus: this.statDrawnStatus,
       totalPointCount: this.totalPointCount,
+      lodEnabled: this.lodEnabled,
       targetRenderTimeMs: this.adaptiveLod.targetRenderTimeMs,
       lodKeepRatio: this.adaptiveLod.keepRatio,
       renderTimeMs: this.renderTimeMs,

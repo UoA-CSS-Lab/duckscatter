@@ -89,7 +89,8 @@ fn main(
       let size = allPoints[idx].size;
       passesLOD = size > uniforms.sizeCutoff ||
         (size == uniforms.sizeCutoff && pcgHash(idx) <= uniforms.tieHashThreshold);
-    } else {
+    } else if (uniforms.lodThreshold != 0xFFFFFFFFu) {
+      // 全点を保持する場合はハッシュの計算も省く。
       let hash = pcgHash(idx);
       passesLOD = uniforms.lodThreshold > 0u && hash <= uniforms.lodThreshold;
     }

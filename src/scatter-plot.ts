@@ -96,6 +96,7 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
       canvas: options.canvas,
       backgroundColor: options.gpu?.backgroundColor,
       grayedPointColor: options.gpu?.grayedPointColor,
+      lodEnabled: options.gpu?.lodEnabled,
       targetRenderTimeMs: options.gpu?.targetRenderTimeMs,
       pointAlpha: options.gpu?.pointAlpha,
       pointSizeScale: options.gpu?.pointSizeScale,
@@ -475,6 +476,7 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
       this.gpuLayer.updateOptions({
         backgroundColor: options.gpu?.backgroundColor,
         grayedPointColor: options.gpu.grayedPointColor,
+        lodEnabled: options.gpu.lodEnabled,
         targetRenderTimeMs: options.gpu.targetRenderTimeMs,
         pointAlpha: options.gpu?.pointAlpha,
         pointSizeScale: options.gpu?.pointSizeScale,
