@@ -1,7 +1,10 @@
 import type { DataLayer } from '../data/data-layer.js';
-import type { SelectionMask } from '../renderer/gpu-layer.js';
+import {
+  pointFillRadius,
+  selectionAppearance,
+  type SelectionMask,
+} from '../data/point-visibility.js';
 import type { Color4f, ScatterPlotView, SelectionStyle } from '../types.js';
-import { pointFillRadius, selectionAppearance } from '../util/point.js';
 import { isValidView, worldToScreen } from '../util/view-transform.js';
 
 interface SelectionPaint {
@@ -30,7 +33,7 @@ export function drawSelectedPoints(
   if (!isValidView(view)) return;
   const { color, fillAlpha, visible, addition, outline } = selectionAppearance(style, pointAlpha);
   if (!visible && !grayedPointColor) return;
-  const { width, height, zoom, panX, panY } = view;
+  const { width, height, zoom } = view;
   const scale = pointSizeScale * Math.pow(zoom, 0.3);
   ctx.save();
   const selectedFill = color && cssColor(color);
@@ -45,7 +48,7 @@ export function drawSelectedPoints(
     if (!showSelection && !mixGray) return;
     const radius = pointFillRadius(size, scale, addition);
     if (!radius) return;
-    const p = worldToScreen(x, y, width, height, zoom, panX, panY);
+    const p = worldToScreen(view, x, y);
     const stroke = size > 0 ? outline : 0;
     const outer = radius + stroke;
     if (p.x <= -outer || p.y <= -outer || p.x >= width + outer || p.y >= height + outer) return;

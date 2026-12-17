@@ -9,14 +9,31 @@ import type {
   PointAttributes,
 } from '../types.js';
 import { createError } from '../errors.js';
-import type { AllPointsData, GpuLayer, SelectionMask } from '../renderer/gpu-layer.js';
-import type { RenderFilterCondition } from '../renderer/point-uniforms.js';
-import { distSqToBounds, pointFilterFade, SpatialPointIndex } from './spatial-index.js';
+import { distSqToBounds, SpatialPointIndex } from './spatial-index.js';
 import { PointPacker, type PointCoordinates } from './point-packing.js';
 import { createLodSizeDistribution, passesLod, type LodSizeDistribution } from './lod.js';
 import { GPU_FILTER_COLUMN_COMPONENTS, MAX_GPU_FILTER_COLUMNS } from '../constants.js';
-import { screenToWorld, worldBounds } from '../util/view-transform.js';
-import { pointFillRadius, selectionAppearance } from '../util/point.js';
+import { unprojectPoint, worldBounds } from '../util/view-transform.js';
+import {
+  pointFillRadius,
+  pointFilterFade,
+  selectionAppearance,
+  type PointFilterRange,
+  type PointPickState,
+  type SelectionMask,
+} from './point-visibility.js';
+
+/** 全点の読み込み結果。描画用の属性とサイズ分布は同じデータから生成する。 */
+export interface AllPointsData {
+  /**
+   * 点順の (x, y, color, size)。color の領域は u32 のビット列として保持する。
+   * 元の Arrow バッファの一部を使う場合があるため、転送には byteOffset と byteLength を使う。
+   */
+  instanceData: Float32Array;
+  totalCount: number;
+  /** 俯瞰で大きい点を優先するためのサイズ別累積件数。GPU へは境界値だけを渡す。 */
+  lodSizeDistribution?: LodSizeDistribution;
+}
 
 /**
  * DataLayerの設定オプション
@@ -102,7 +119,7 @@ export class DataLayer {
   /** GPUフィルターカラムデータのキャッシュ（最大4値/ポイント） */
   private filterColumnData = new Float32Array(0);
   /** 現在のGPUフィルターレンジ（スライダーで高頻度更新） */
-  private gpuFilterRanges: RenderFilterCondition[] = [];
+  private gpuFilterRanges: PointFilterRange[] = [];
   /** 空間ポイントインデックス（四分木ベース） */
   private spatialIndex = new SpatialPointIndex();
   /** GPU 用の巡回置換と、チャンクサイズごとの順序表 */
@@ -538,9 +555,9 @@ export class DataLayer {
    * GPUフィルターレンジを更新する（findNearestPointで使用）
    * スライダー変更時にO(1)で呼び出される
    */
-  setGpuFilterRanges(ranges: RenderFilterCondition[]): void {
+  setGpuFilterRanges(ranges: readonly PointFilterRange[]): void {
     // 描画と同じく、同一列の最後の指定を f32 の境界で比較する。
-    const columns = new Map<number, RenderFilterCondition>();
+    const columns = new Map<number, PointFilterRange>();
     for (const range of ranges) {
       columns.set(range.columnIndex, {
         ...range,
@@ -608,14 +625,15 @@ export class DataLayer {
     thresholdPixels: number = 10,
     pointSizeScale: number = 1,
     selection?: SelectionMask | null,
-    draw?: ReturnType<GpuLayer['getPickState']>
+    draw?: PointPickState
   ): number | null {
     if (!this.spatialIndex.isBuilt()) {
       return null;
     }
 
     const view = { width: canvasWidth, height: canvasHeight, zoom, panX, panY };
-    const { x: worldX, y: worldY } = screenToWorld(screenX, screenY, view, aspectRatio);
+    const point = unprojectPoint(view, screenX, screenY, aspectRatio);
+    if (!point) return null;
     const viewport = worldBounds(view, aspectRatio);
 
     const pixelToWorld = (2 * aspectRatio) / (canvasWidth * zoom);
@@ -629,8 +647,8 @@ export class DataLayer {
       const maxRadius = this.maxPointSize * sizeToWorld + addition + outline;
       const threshold = Math.max(minimumRadius, maxRadius);
       return this.spatialIndex.findNearest(
-        worldX,
-        worldY,
+        point.x,
+        point.y,
         threshold * threshold,
         this.visibilityFlags,
         this.filterColumnData,

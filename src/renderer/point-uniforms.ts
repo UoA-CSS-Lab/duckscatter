@@ -1,25 +1,18 @@
 import { MAX_GPU_FILTER_COLUMNS } from '../constants.js';
 import type { BrushBounds, Color4f, FilteredPointDisplayMode, SelectionStyle } from '../types.js';
-import type { LodSizeCutoff } from '../data/lod.js';
-import { selectionAppearance } from '../util/point.js';
+import {
+  selectionAppearance,
+  type PointFilterRange,
+  type PointSampling,
+} from '../data/point-visibility.js';
 
 /** WGSL の Uniforms、FilterUniforms、BrushUniforms のサイズ（byte）。 */
 export const RENDER_UNIFORM_SIZE = 192;
 export const FILTER_UNIFORM_SIZE = 80;
 export const BRUSH_UNIFORM_SIZE = 80;
 
-export interface FilterRange {
-  columnIndex: number;
-  min: number;
-  max: number;
-}
-
-export interface RenderFilterCondition extends FilterRange {
-  fade?: { width: number; edges: 'both' | 'min' | 'max' };
-}
-
 /** 描画・絞り込み・ブラシで共有するフィルター列と範囲。 */
-export function packFilterRanges(conditions: readonly RenderFilterCondition[]) {
+export function packFilterRanges(conditions: readonly PointFilterRange[]) {
   const min = Array<number>(MAX_GPU_FILTER_COLUMNS).fill(-Infinity);
   const max = Array<number>(MAX_GPU_FILTER_COLUMNS).fill(Infinity);
   const fadeWidth = Array<number>(MAX_GPU_FILTER_COLUMNS).fill(0);
@@ -116,9 +109,7 @@ function writeBounds(view: Float32Array, bounds: BrushBounds): void {
   view.set([bounds.minX, bounds.minY, bounds.maxX, bounds.maxY], 0);
 }
 
-export interface DrawFilter extends PointFilterOptions {
-  lodThreshold: number;
-  cutoff?: LodSizeCutoff;
+export interface DrawFilter extends PointFilterOptions, PointSampling {
   filteredDisplayMode: FilteredPointDisplayMode;
 }
 
