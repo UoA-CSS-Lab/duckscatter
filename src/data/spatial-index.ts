@@ -58,19 +58,19 @@ export function distSqToBounds(bounds: Bounds, x: number, y: number): number {
   return distSq;
 }
 
-/** 選択点の描画とポインター判定で、SQL の一致条件と範囲端のフェードを共有する。 */
-export function pointFilterAlpha(
+/** 不一致は null を返し、範囲端に一致する点のフェード係数 0 と区別する。 */
+export function pointFilterFade(
   index: number,
   visibilityFlags: Uint32Array,
   values: Float32Array,
   ranges: readonly RenderFilterCondition[]
-): number {
-  if (visibilityFlags.length && !(visibilityFlags[index >>> 5] & (1 << (index & 31)))) return 0;
+): number | null {
+  if (visibilityFlags.length && !(visibilityFlags[index >>> 5] & (1 << (index & 31)))) return null;
   if (!values.length || !ranges.length) return 1;
   let alpha = 1;
   for (const { columnIndex, min, max, fade } of ranges) {
     const value = values[index * 4 + columnIndex];
-    if (!(value >= min && value <= max)) return 0;
+    if (!(value >= min && value <= max)) return null;
     if (fade && fade.width > 0) {
       if (fade.edges !== 'max') alpha *= Math.min(1, (value - min) / fade.width);
       if (fade.edges !== 'min') alpha *= Math.min(1, (max - value) / fade.width);
@@ -364,7 +364,7 @@ export class SpatialPointIndex {
 
     const isVisible = (index: number, distanceSq: number): boolean => {
       return (
-        pointFilterAlpha(index, visibilityFlags, filterColumnData, gpuFilterRanges) > 0 &&
+        (pointFilterFade(index, visibilityFlags, filterColumnData, gpuFilterRanges) ?? 0) > 0 &&
         (isHit?.(index, distanceSq) ?? true)
       );
     };

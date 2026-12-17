@@ -122,6 +122,8 @@ DuckScatter hides nonmatching points by default. Call `setFilteredPointDisplayMo
 
 Set `gpu.grayedPointColor` at construction or with `update()` to replace the default gray (`{ r: 0.6, g: 0.6, b: 0.6, a: 0.35 }`). Each component ranges from 0 to 1. The alpha replaces the point's original opacity and is multiplied by `gpu.pointAlpha`. Changing only this color reuses the current filter results.
 
+`fade` を指定すると、範囲の内側から境界に向かって、`hidden` では点が透明になり、`grayed` では塗りの色と不透明度が `gpu.grayedPointColor` に近づきます。選択点の塗りも同様に変化し、輪郭はどちらのモードでも境界で透明になります。
+
 ```typescript
 await plot.update({
   data: { filteredPointDisplayMode: 'grayed' },
