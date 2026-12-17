@@ -1,5 +1,5 @@
 import type { BrushBounds } from '../types.js';
-import type { RenderFilterCondition } from '../renderer/point-uniforms.js';
+import { pointFilterFade, type PointFilterRange } from './point-visibility.js';
 
 /**
  * 四分木ベースの空間インデックス
@@ -56,27 +56,6 @@ export function distSqToBounds(bounds: Bounds, x: number, y: number): number {
     distSq += d * d;
   }
   return distSq;
-}
-
-/** 不一致は null を返し、範囲端に一致する点のフェード係数 0 と区別する。 */
-export function pointFilterFade(
-  index: number,
-  visibilityFlags: Uint32Array,
-  values: Float32Array,
-  ranges: readonly RenderFilterCondition[]
-): number | null {
-  if (visibilityFlags.length && !(visibilityFlags[index >>> 5] & (1 << (index & 31)))) return null;
-  if (!values.length || !ranges.length) return 1;
-  let alpha = 1;
-  for (const { columnIndex, min, max, fade } of ranges) {
-    const value = values[index * 4 + columnIndex];
-    if (!(value >= min && value <= max)) return null;
-    if (fade && fade.width > 0) {
-      if (fade.edges !== 'max') alpha *= Math.min(1, (value - min) / fade.width);
-      if (fade.edges !== 'min') alpha *= Math.min(1, (max - value) / fade.width);
-    }
-  }
-  return alpha;
 }
 
 /**
@@ -356,7 +335,7 @@ export class SpatialPointIndex {
     thresholdSq: number,
     visibilityFlags: Uint32Array,
     filterColumnData: Float32Array,
-    gpuFilterRanges: RenderFilterCondition[],
+    gpuFilterRanges: readonly PointFilterRange[],
     isHit?: (index: number, distanceSq: number) => boolean,
     directIds?: number[]
   ): number | null {
@@ -381,7 +360,7 @@ export class SpatialPointIndex {
     limit: number,
     visibilityFlags: Uint32Array,
     filterColumnData: Float32Array,
-    gpuFilterRanges: { columnIndex: number; min: number; max: number }[]
+    gpuFilterRanges: readonly PointFilterRange[]
   ): number[] {
     if (!this.quadTree || limit <= 0) return [];
 

@@ -6,13 +6,14 @@ import type {
   LabelIdentifier,
   LabelHoverCallback,
   MutedLabelStyle,
+  ScatterPlotView,
 } from '../types.js';
 import type { DataLayer } from '../data/data-layer.js';
-import { getPointColor, getPointSize } from '../util/point.js';
 import { expandLabelBounds, LabelCollisionIndex } from './label-collision.js';
 import type { LabelBounds } from './label-collision.js';
-import { clientToBuffer, worldToScreen } from '../util/view-transform.js';
-import { MouseGesture } from './mouse-gesture.js';
+import { worldToScreen } from '../util/view-transform.js';
+import type { MouseGesture } from './mouse-gesture.js';
+import { pointerPosition } from './pointer.js';
 import { drawSelectedPoints, type SelectionOverlay } from './selection.js';
 
 /** 描画するラベルの既定の最大数（クラスタサイズ順 上位 N 件）。俯瞰時の描画負荷の上限。 */
@@ -51,8 +52,8 @@ export interface LabelLayerOptions {
   /** 点の判定は通常同期。GPU ブラシ直後のみ選択ビット列の準備を待つ。 */
   pickPoint: (x: number, y: number) => number | null | Promise<number | null>;
   onPointClick: (pointId: number, event: MouseEvent) => void;
-  /** クリップ座標でのパン量。ドラッグの最初の移動時のみ入力イベントも渡す。 */
-  onPan: (dx: number, dy: number, start?: MouseEvent) => void;
+  /** 入力の振り分けだけを担当し、パンやブラシの有効状態は変更しない。 */
+  gesture: Pick<MouseGesture, 'begin' | 'suppressClick' | 'acceptClick'>;
   /** ポイントホバー時のコールバック */
   onPointHover?: PointHoverCallback;
   /** ラベルホバー時のコールバック */
@@ -106,9 +107,9 @@ export class LabelLayer {
   private textBoundsFontSize = -1;
   /** 直近 render() の入力スナップショット。すべて一致なら再描画を省く（冗長 render の抑止） */
   private rPrev = {
-    zoom: NaN,
-    panX: NaN,
-    panY: NaN,
+    zoom: 1,
+    panX: 0,
+    panY: 0,
     font: NaN,
     pointSizeScale: NaN,
     cw: -1,
@@ -127,18 +128,11 @@ export class LabelLayer {
     hoverOutline: null as HoverOutlineOptions | null,
   };
 
-  /** 現在のズーム倍率 */
-  private zoom: number = 1.0;
-  /** X方向のパン量 */
-  private panX: number = 0.0;
-  /** Y方向のパン量 */
-  private panY: number = 0.0;
-
   /** ラベルクリック時のコールバック */
   private onLabelClick?: (label: Label, event: MouseEvent) => void;
   private readonly pickPoint: LabelLayerOptions['pickPoint'];
   private readonly onPointClick: LabelLayerOptions['onPointClick'];
-  readonly gesture: MouseGesture;
+  private readonly gesture: LabelLayerOptions['gesture'];
   /** 選択結果待ちの間にマウスが移動したら、古い位置をホバーに戻さない。 */
   private pointerSeq = 0;
   /** 描画されたラベルのバウンディングボックス配列 */
@@ -185,7 +179,7 @@ export class LabelLayer {
    */
   constructor(options: LabelLayerOptions) {
     this.canvas = options.canvas;
-    this.gesture = new MouseGesture(this.canvas, options.onPan);
+    this.gesture = options.gesture;
     this.minLabelDistance = options.minLabelDistance ?? this.minLabelDistance;
     this.labelFontSize = options.labelFontSize ?? this.labelFontSize;
     this.pointSizeScale = options.pointSizeScale ?? this.pointSizeScale;
@@ -257,27 +251,18 @@ export class LabelLayer {
     style.scale = css.scale;
   }
 
-  /**
-   * ビュー変換の状態を更新する
-   * @param zoom ズーム倍率
-   * @param panX X方向のパン量
-   * @param panY Y方向のパン量
-   */
-  updateViewTransform(zoom: number, panX: number, panY: number): void {
-    this.zoom = zoom;
-    this.panX = panX;
-    this.panY = panY;
-  }
-
-  /** ホバーだけを更新するときも、直近の選択点をラベルの下に描き直す。 */
-  render(selection: SelectionOverlay | null = this.rPrev.selection): void {
+  /** ホバーだけを更新するときは、直近の描画で使った視点と選択点を再利用する。 */
+  render(
+    { zoom, panX, panY }: Pick<ScatterPlotView, 'zoom' | 'panX' | 'panY'> = this.rPrev,
+    selection: SelectionOverlay | null = this.rPrev.selection
+  ): void {
     // 入力が前回と同一なら再描画しない（GPU render 由来の冗長呼び出しや、点ホバー据え置き時の
     // 全ラベル再レイアウトを避ける）。ラベルキャンバスは render() でしか消去しないので保持される。
     const p = this.rPrev;
     if (
-      p.zoom === this.zoom &&
-      p.panX === this.panX &&
-      p.panY === this.panY &&
+      p.zoom === zoom &&
+      p.panX === panX &&
+      p.panY === panY &&
       p.font === this.labelFontSize &&
       p.pointSizeScale === this.pointSizeScale &&
       p.cw === this.labelCanvas.width &&
@@ -297,9 +282,9 @@ export class LabelLayer {
     ) {
       return;
     }
-    p.zoom = this.zoom;
-    p.panX = this.panX;
-    p.panY = this.panY;
+    p.zoom = zoom;
+    p.panX = panX;
+    p.panY = panY;
     p.font = this.labelFontSize;
     p.pointSizeScale = this.pointSizeScale;
     p.cw = this.labelCanvas.width;
@@ -320,9 +305,9 @@ export class LabelLayer {
     this.labelContext.clearRect(0, 0, this.labelCanvas.width, this.labelCanvas.height);
     this.renderedLabelBounds = [];
 
+    const view = { width: p.cw, height: p.ch, zoom, panX, panY };
     // ラベルを読み込んでいない場合や非表示の場合でも、選択点は描画する。
     if (selection && this.dataLayer) {
-      const view = { width: p.cw, height: p.ch, zoom: p.zoom, panX: p.panX, panY: p.panY };
       drawSelectedPoints(this.labelContext, this.dataLayer, view, selection.mask, selection);
     }
 
@@ -378,7 +363,7 @@ export class LabelLayer {
       // 描画本数の上限。this.labels は loadLabels で count 降順に pre-sort 済みで、上の sort は
       // passedFilter での分類のみ（安定ソートで元順序=count 降順を保持）。よって上位 N 件が残る。
       if (this.renderedLabelBounds.length >= this.maxRenderedLabels) break;
-      const { x: screenX, y: screenY } = this.worldToScreenCoords(label.x, label.y);
+      const { x: screenX, y: screenY } = worldToScreen(view, label.x, label.y);
 
       if (
         screenX >= 0 &&
@@ -518,7 +503,7 @@ export class LabelLayer {
     this.labelContext.shadowBlur = 0;
     this.labelContext.shadowOffsetX = 0;
     this.labelContext.shadowOffsetY = 0;
-    this.renderPointOutline();
+    this.renderPointOutline(view);
   }
 
   /** 中央揃えの描画原点から見た文字矩形を、実際のフォントで計測して再利用する。 */
@@ -547,7 +532,7 @@ export class LabelLayer {
   /**
    * ホバー中のポイントにアウトラインを描画する
    */
-  private renderPointOutline(): void {
+  private renderPointOutline(view: ScatterPlotView): void {
     if (!this.hoveredPoint || !this.dataLayer) {
       return;
     }
@@ -563,11 +548,11 @@ export class LabelLayer {
       return;
     }
 
-    const { x: screenX, y: screenY } = this.worldToScreenCoords(pointX, pointY);
+    const { x: screenX, y: screenY } = worldToScreen(view, pointX, pointY);
 
-    const baseSize = getPointSize(this.hoveredPoint);
+    const baseSize = this.hoveredPoint.__size__ ?? 3;
     const zoomScaledSize = Math.max(
-      baseSize * this.pointSizeScale * Math.pow(this.zoom, 0.3) +
+      baseSize * this.pointSizeScale * Math.pow(view.zoom, 0.3) +
         (this.hoverOutlineOptions.outlinedPointAddition ?? 3),
       this.hoverOutlineOptions.minimumHoverSize ?? 10
     );
@@ -578,8 +563,8 @@ export class LabelLayer {
     this.labelContext.arc(screenX, screenY, screenRadius, 0, Math.PI * 2);
 
     // ホバー中の点は元の RGB を使い、点の不透明度にかかわらず不透明に塗る。
-    const { r, g, b } = getPointColor(this.hoveredPoint);
-    this.labelContext.fillStyle = `rgb(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)})`;
+    const rgb = Number(this.hoveredPoint.__color__ ?? 0x4d4dcc);
+    this.labelContext.fillStyle = `rgb(${(rgb >>> 16) & 255}, ${(rgb >>> 8) & 255}, ${rgb & 255})`;
     this.labelContext.fill();
 
     this.labelContext.strokeStyle = this.hoverOutlineOptions.color ?? 'black';
@@ -645,7 +630,7 @@ export class LabelLayer {
     // click は転送せず、実際に入力を受けたキャンバスで一度だけ処理する。
     const handleClick = (event: MouseEvent) => {
       if (!this.gesture.acceptClick(event)) return;
-      const position = this.getCanvasPosition(event);
+      const position = pointerPosition(this.canvas, event);
       if (!position) return;
       const { x, y } = position;
       const label = this.getLabelAtPosition(x, y);
@@ -685,20 +670,6 @@ export class LabelLayer {
     }
   }
 
-  /** 入力元にかかわらず、点を実際に表示しているキャンバスを基準にする。 */
-  private getCanvasPosition({ clientX, clientY }: MouseEvent) {
-    const rect = this.canvas.getBoundingClientRect();
-    if (
-      clientX < rect.left ||
-      clientX > rect.right ||
-      clientY < rect.top ||
-      clientY > rect.bottom
-    ) {
-      return null;
-    }
-    return clientToBuffer(this.canvas, rect, clientX, clientY);
-  }
-
   private handlePointerMove(e: MouseEvent): void {
     const seq = ++this.pointerSeq;
     // ドラッグ中は移動先の点を次々にホバーしない。処理中の問い合わせも無効化して、
@@ -715,7 +686,7 @@ export class LabelLayer {
       }
       return;
     }
-    const position = this.getCanvasPosition(e);
+    const position = pointerPosition(this.canvas, e);
     if (!position) {
       this.clearPointerHover();
       return;
@@ -1007,28 +978,9 @@ export class LabelLayer {
   }
 
   /**
-   * ワールド座標をスクリーン座標に変換する
-   * @param worldX ワールドX座標
-   * @param worldY ワールドY座標
-   * @returns スクリーン座標
-   */
-  private worldToScreenCoords(worldX: number, worldY: number): { x: number; y: number } {
-    return worldToScreen(
-      worldX,
-      worldY,
-      this.labelCanvas.width,
-      this.labelCanvas.height,
-      this.zoom,
-      this.panX,
-      this.panY
-    );
-  }
-
-  /**
    * リソースを解放してレイヤーを破棄する
    */
   destroy(): void {
-    this.gesture.setDragPan(false);
     this.listeners.abort();
     this.rPrev.selection = null;
     this.pointerSeq++;

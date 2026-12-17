@@ -19,37 +19,6 @@ export function isValidView({ width, height, zoom, panX, panY }: ScatterPlotView
   );
 }
 
-/** CSS での表示位置を、点とラベルが共有する描画バッファーの座標に変換する。 */
-export function clientToBuffer(
-  { width, height }: Pick<ScatterPlotView, 'width' | 'height'>,
-  rect: Pick<DOMRect, 'left' | 'top' | 'width' | 'height'>,
-  clientX: number,
-  clientY: number
-) {
-  if (!(width > 0 && height > 0 && rect.width > 0 && rect.height > 0)) return null;
-  const x = ((clientX - rect.left) * width) / rect.width;
-  const y = ((clientY - rect.top) * height) / rect.height;
-  return Number.isFinite(x) && Number.isFinite(y) ? { x, y } : null;
-}
-
-/** ホイール量を CSS px に揃え、ズームの基準点だけを描画バッファーの座標へ変換する。 */
-export function wheelZoom(
-  view: ScatterPlotView,
-  { deltaMode, deltaY, clientX, clientY }: WheelEvent,
-  rect: DOMRect
-) {
-  if (!isValidView(view)) return null;
-
-  // 1 行は 16 CSS px、1 ページは表示中のキャンバスの高さとして扱う。
-  const deltaPx = deltaY * (deltaMode === 1 ? 16 : deltaMode === 2 ? rect.height : 1);
-  if (!Number.isFinite(deltaPx) || deltaPx === 0) return null;
-  const anchor = clientToBuffer(view, rect, clientX, clientY);
-  if (!anchor) return null;
-
-  // 同じ移動量なら、細かい入力に分かれても倍率が変わらないようにする。
-  return { zoom: clampZoom(view.zoom * Math.exp(-deltaPx / 200)), ...anchor };
-}
-
 /** 表示幅に収まり、30 CSS px に最も近い目盛りを 1・2・5 × 10ⁿ から選ぶ。 */
 export function scatterScale(
   { zoom, width, height }: Pick<ScatterPlotView, 'zoom' | 'width' | 'height'>,
@@ -90,30 +59,11 @@ export function worldBounds(view: ViewTransform, aspectRatio: number): BrushBoun
   };
 }
 
-/** 物理ピクセルからデータ座標へ変換する。画面の Y 軸は下向き。 */
-export function screenToWorld(
-  x: number,
-  y: number,
-  view: ScatterPlotView,
-  aspectRatio = view.width / view.height
-): { x: number; y: number } {
-  const clipX = (x / view.width) * 2 - 1;
-  const clipY = -((y / view.height) * 2 - 1);
-  return {
-    x: ((clipX - view.panX) * aspectRatio) / view.zoom,
-    y: (clipY - view.panY) / view.zoom,
-  };
-}
-
 /** 点の中心をキャンバスの物理ピクセルに投影する。 */
 export function worldToScreen(
+  { width, height, zoom, panX, panY }: ScatterPlotView,
   x: number,
-  y: number,
-  width: number,
-  height: number,
-  zoom: number,
-  panX: number,
-  panY: number
+  y: number
 ): { x: number; y: number } {
   const clipX = x * (zoom / (width / height)) + panX;
   const clipY = y * zoom + panY;
@@ -126,14 +76,21 @@ export function worldToScreen(
 /** ラベルと同じ投影を使う。画面外でも座標は切り詰めない。 */
 export function projectPoint(view: ScatterPlotView, x: number, y: number) {
   if (!isValidView(view)) return null;
-  const { width, height, zoom, panX, panY } = view;
-  const point = worldToScreen(x, y, width, height, zoom, panX, panY);
+  const point = worldToScreen(view, x, y);
   return Number.isFinite(point.x) && Number.isFinite(point.y) ? point : null;
 }
 
-/** ホバーと同じ逆変換を使い、入力や演算結果が非有限なら座標を返さない。 */
-export function unprojectPoint(view: ScatterPlotView, screenX: number, screenY: number) {
+/** 物理ピクセルからデータ座標へ戻す。ホバーも公開操作も、非有限な座標は使わない。 */
+export function unprojectPoint(
+  view: ScatterPlotView,
+  screenX: number,
+  screenY: number,
+  aspectRatio = view.width / view.height
+) {
   if (!isValidView(view)) return null;
-  const point = screenToWorld(screenX, screenY, view);
-  return Number.isFinite(point.x) && Number.isFinite(point.y) ? point : null;
+  const clipX = (screenX / view.width) * 2 - 1;
+  const clipY = -((screenY / view.height) * 2 - 1);
+  const x = ((clipX - view.panX) * aspectRatio) / view.zoom;
+  const y = (clipY - view.panY) / view.zoom;
+  return Number.isFinite(x) && Number.isFinite(y) ? { x, y } : null;
 }

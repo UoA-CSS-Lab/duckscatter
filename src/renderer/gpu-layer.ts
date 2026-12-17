@@ -1,18 +1,7 @@
 import { WebGPUContext } from './webgpu-context.js';
-import {
-  gpuErrorMessage,
-  shaderCompilationError,
-  WebGPUInitializationError,
-} from './gpu-errors.js';
+import { gpuErrorMessage } from './gpu-errors.js';
+import { createPointPipelines, type PointPipelines } from './point-pipelines.js';
 import { createError } from '../errors.js';
-import {
-  scatterVertexShader,
-  filterComputeShader,
-  updateIndirectShader,
-  brushSelectionShader,
-  countSelectionShader,
-  compositeShader,
-} from './shaders.js';
 import type {
   Color4f,
   FilteredPointDisplayMode,
@@ -27,6 +16,8 @@ import type {
 } from '../types.js';
 import { AdaptiveLodController, LodViewMotion } from './adaptive-lod.js';
 import { GpuFrameTimer, type GpuFrameSample } from './gpu-frame-timer.js';
+import type { AllPointsData } from '../data/data-layer.js';
+import type { PointFilterRange, PointPickState, SelectionMask } from '../data/point-visibility.js';
 import { getLodSizeCutoff, type LodSizeDistribution } from '../data/lod.js';
 import { clampZoom } from '../util/view-transform.js';
 
@@ -40,7 +31,6 @@ import {
   encodeRenderUniforms,
   packFilterRanges,
   type DrawFilter,
-  type RenderFilterCondition,
 } from './point-uniforms.js';
 
 /** composite uniform buffer サイズ（maxAlpha, byte） */
@@ -51,11 +41,6 @@ const COUNT_UNIFORM_SIZE = 16;
 const MAX_REFINEMENT_FRAMES = 96;
 /** 少数の ID 指定は四分木をたどらず直接調べる。大量選択ではビット列だけを持つ。 */
 const DIRECT_PICK_LIMIT = 64;
-/** 選択点の描画とポインター判定で共有する同じ世代のマスク。 */
-export interface SelectionMask {
-  flags: Uint32Array;
-  ids?: number[];
-}
 /** SelectionBrushMode → shader 内合成コード */
 const BRUSH_MODE_CODE: Record<SelectionBrushMode, number> = {
   replace: 0,
@@ -72,21 +57,6 @@ const DEFAULT_SELECTION_STYLE: Required<SelectionStyle> = {
   selectedOutlineWidth: 0,
   highlightSelected: true,
 };
-
-/**
- * GPU用に処理されたポイントデータ
- */
-export interface AllPointsData {
-  /**
-   * 点順の (x, y, color, size)。color の領域は u32 のビット列として保持する。
-   * 元の Arrow バッファの一部を使う場合があるため、転送には byteOffset と byteLength を使う。
-   */
-  instanceData: Float32Array;
-  /** 全ポイント数 */
-  totalCount: number;
-  /** 俯瞰で大きい点を優先するためのサイズ別累積件数。CPU だけで保持し、GPU へは境界値を渡す。 */
-  lodSizeDistribution?: LodSizeDistribution;
-}
 
 /**
  * GpuLayerの設定オプション
@@ -127,20 +97,12 @@ const VIEWPORT_MARGIN = 0.1;
  */
 export class GpuLayer {
   /** WebGPUコンテキスト */
-  private context: WebGPUContext;
+  private readonly context: WebGPUContext;
   /** 描画対象のキャンバス */
   private readonly canvas: HTMLCanvasElement;
 
-  /** レンダーパイプライン */
-  private renderPipeline: GPURenderPipeline | null = null;
-  /** フィルタリング用コンピュートパイプライン */
-  private filterPipeline: GPUComputePipeline | null = null;
-  /** Indirect Buffer更新用コンピュートパイプライン */
-  private updateIndirectPipeline: GPUComputePipeline | null = null;
-  /** brush selection 用コンピュートパイプライン */
-  private brushSelectionPipeline: GPUComputePipeline | null = null;
-  /** selection 集計用コンピュートパイプライン */
-  private countSelectionPipeline: GPUComputePipeline | null = null;
+  /** 描画・絞り込み・選択のパイプラインは同じデバイス上で一括生成する。 */
+  private pipelines: PointPipelines | null = null;
 
   /** クワッド頂点バッファ（stepMode: 'vertex'） */
   private quadVertexBuffer: GPUBuffer | null = null;
@@ -200,10 +162,6 @@ export class GpuLayer {
   private recededRenderBindGroup: GPUBindGroup | null = null;
   /** 受動層を累積するオフスクリーンRT（canvas サイズ・format 一致） */
   private offscreenTexture: GPUTexture | null = null;
-  /** オフスクリーンを clamp 合成するパイプライン */
-  private compositePipeline: GPURenderPipeline | null = null;
-  /** composite 用 sampler */
-  private compositeSampler: GPUSampler | null = null;
   /** composite 用 uniform（maxAlpha） */
   private compositeUniformBuffer: GPUBuffer | null = null;
   /** composite 用バインドグループ（offscreen 再生成時に作り直す） */
@@ -219,7 +177,7 @@ export class GpuLayer {
   private recededColor: [number, number, number] | null = null;
 
   /** GPUフィルター条件（range + optional soft-edge fade） */
-  private gpuFilterConditions: RenderFilterCondition[] = [];
+  private gpuFilterConditions: readonly PointFilterRange[] = [];
   /** WHERE条件フィルタが有効かどうか */
   private whereFilterEnabled: boolean = false;
 
@@ -332,219 +290,48 @@ export class GpuLayer {
     this.disposed = false;
     this.timingGeneration++;
     this.frameTimer?.destroy();
+    this.frameTimer = null;
     this.adaptiveLod.reset();
     this.viewMotion.reset();
-    await this.context.initialize(this.canvas);
-    this.frameTimer = new GpuFrameTimer(this.context.device!);
-    await this.createPipelines();
-    await this.createBuffers(initialData);
-    this.createBindGroups();
-  }
-
-  /**
-   * パイプラインを作成する
-   */
-  private async createPipelines(): Promise<void> {
-    const device = this.context.device;
-    if (!device) {
-      throw new Error('WebGPU device not initialized');
-    }
-
-    // 互いに独立したモジュールは並行して検査し、失敗したシェーダーの名前と行番号を残す。
-    const [filterModule, indirectModule, renderModule, compositeModule, brushModule, countModule] =
-      await Promise.all([
-        this.createShaderModule('point-visibility-filter', filterComputeShader),
-        this.createShaderModule('point-indirect-arguments', updateIndirectShader),
-        this.createShaderModule('point-render', scatterVertexShader),
-        this.createShaderModule('receded-composite', compositeShader),
-        this.createShaderModule('brush-selection', brushSelectionShader),
-        this.createShaderModule('selection-count', countSelectionShader),
-      ]);
-
-    const quadVertexBufferLayout: GPUVertexBufferLayout = {
-      arrayStride: 8,
-      stepMode: 'vertex',
-      attributes: [
-        {
-          format: 'float32x2',
-          offset: 0,
-          shaderLocation: 0,
-        },
-      ],
-    };
-
-    const renderDescriptor: GPURenderPipelineDescriptor = {
-      label: 'point-render',
-      layout: 'auto',
-      vertex: {
-        module: renderModule,
-        entryPoint: 'vertexMain',
-        buffers: [quadVertexBufferLayout],
-      },
-      fragment: {
-        module: renderModule,
-        entryPoint: 'fragmentMain',
-        targets: [
-          {
-            format: this.context.format,
-            blend: {
-              color: {
-                srcFactor: 'src-alpha',
-                dstFactor: 'one-minus-src-alpha',
-                operation: 'add',
-              },
-              alpha: {
-                srcFactor: 'one',
-                dstFactor: 'one-minus-src-alpha',
-                operation: 'add',
-              },
-            },
-          },
-        ],
-      },
-      primitive: {
-        topology: 'triangle-list',
-      },
-    };
-
-    // 受動層クランプ用 composite パイプライン（オフスクリーンをサンプルし alpha を頭打ちにして合成）。
-    // composite の出力は premultiplied なので blend は premultiplied-over（src=one）。
-    const compositeDescriptor: GPURenderPipelineDescriptor = {
-      label: 'receded-composite',
-      layout: 'auto',
-      vertex: { module: compositeModule, entryPoint: 'vertexMain' },
-      fragment: {
-        module: compositeModule,
-        entryPoint: 'fragmentMain',
-        targets: [
-          {
-            format: this.context.format,
-            blend: {
-              color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
-              alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
-            },
-          },
-        ],
-      },
-      primitive: { topology: 'triangle-list' },
-    };
-
-    // 非同期 API は、無効な pipeline を後段へ渡さず、作成失敗を Promise の拒否で通知する。
-    [
-      this.filterPipeline,
-      this.updateIndirectPipeline,
-      this.renderPipeline,
-      this.compositePipeline,
-      this.brushSelectionPipeline,
-      this.countSelectionPipeline,
-    ] = await Promise.all([
-      this.createPipeline('point-visibility-filter', () =>
-        device.createComputePipelineAsync({
-          label: 'point-visibility-filter',
-          layout: 'auto',
-          compute: { module: filterModule, entryPoint: 'main' },
-        })
-      ),
-      this.createPipeline('point-indirect-arguments', () =>
-        device.createComputePipelineAsync({
-          label: 'point-indirect-arguments',
-          layout: 'auto',
-          compute: { module: indirectModule, entryPoint: 'main' },
-        })
-      ),
-      this.createPipeline('point-render', () => device.createRenderPipelineAsync(renderDescriptor)),
-      this.createPipeline('receded-composite', () =>
-        device.createRenderPipelineAsync(compositeDescriptor)
-      ),
-      this.createPipeline('brush-selection', () =>
-        device.createComputePipelineAsync({
-          label: 'brush-selection',
-          layout: 'auto',
-          compute: { module: brushModule, entryPoint: 'main' },
-        })
-      ),
-      this.createPipeline('selection-count', () =>
-        device.createComputePipelineAsync({
-          label: 'selection-count',
-          layout: 'auto',
-          compute: { module: countModule, entryPoint: 'main' },
-        })
-      ),
-    ]);
-    this.compositeSampler = device.createSampler({
-      magFilter: 'nearest',
-      minFilter: 'nearest',
-      addressModeU: 'clamp-to-edge',
-      addressModeV: 'clamp-to-edge',
-    });
-  }
-
-  /** コンパイル結果を取得し、警告だけのモジュールはそのまま利用する。 */
-  private async createShaderModule(label: string, code: string): Promise<GPUShaderModule> {
-    const device = this.context.device;
-    if (!device) throw new Error('WebGPU device not initialized');
-    try {
-      const module = device.createShaderModule({ label, code });
-      const info = await module.getCompilationInfo();
-      const error = shaderCompilationError(label, code, info.messages);
-      if (error) throw new WebGPUInitializationError(error);
-      return module;
-    } catch (error) {
-      if (error instanceof WebGPUInitializationError) throw error;
-      throw new WebGPUInitializationError(
-        createError(
-          'GPU_SHADER_FAILED',
-          `Shader creation failed [${label}]: ${gpuErrorMessage(error)}`,
-          {
-            cause: error instanceof Error ? error : undefined,
-            context: { shader: label },
-          }
-        )
-      );
-    }
-  }
-
-  /** pipeline の検証・Metal 等へのコンパイル失敗を、名前と元のメッセージ付きで伝える。 */
-  private async createPipeline<T>(label: string, create: () => Promise<T>): Promise<T> {
-    try {
-      return await create();
-    } catch (error) {
-      throw new WebGPUInitializationError(
-        createError(
-          'GPU_PIPELINE_FAILED',
-          `Pipeline creation failed [${label}]: ${gpuErrorMessage(error)}`,
-          {
-            cause: error instanceof Error ? error : undefined,
-            context: { pipeline: label },
-          }
-        )
-      );
-    }
+    this.pipelines = null;
+    // キャンバスの寸法が変わらなくても、旧デバイスの合成先とマスクは再利用できない。
+    this.offscreenTexture = null;
+    this.compositeBindGroup = null;
+    this.selectionMask = null;
+    this.pendingFilter = this.drawnFilter = undefined;
+    const surface = await this.context.initialize(this.canvas);
+    if (!surface) return;
+    const { device, format } = surface;
+    const pipelines = await createPointPipelines(device, format);
+    // コンパイル待ちの間に破棄・喪失したデバイスのリソースを公開しない。
+    if (device !== this.context.device) return;
+    this.pipelines = pipelines;
+    this.frameTimer = new GpuFrameTimer(device);
+    this.createBuffers(device, initialData);
+    this.createBindGroups(device);
   }
 
   /**
    * バッファを作成する
    * @param data 初期データ
    */
-  private async createBuffers(data: AllPointsData): Promise<void> {
-    if (!this.context.device) return;
-
+  private createBuffers(device: GPUDevice, data: AllPointsData): void {
     this.totalPointCount = data.totalCount;
 
     const quadVertices = new Float32Array([-1.0, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, 1.0]);
-    this.quadVertexBuffer = this.context.device.createBuffer({
+    this.quadVertexBuffer = device.createBuffer({
       size: quadVertices.byteLength,
       usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
     });
-    this.context.device.queue.writeBuffer(this.quadVertexBuffer, 0, quadVertices);
+    device.queue.writeBuffer(this.quadVertexBuffer, 0, quadVertices);
 
     const pointsBufferSize = data.totalCount * 16;
-    this.allPointsBuffer = this.context.device.createBuffer({
+    this.allPointsBuffer = device.createBuffer({
       label: 'all-points',
       size: pointsBufferSize,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
-    this.context.device.queue.writeBuffer(
+    device.queue.writeBuffer(
       this.allPointsBuffer,
       0,
       data.instanceData.buffer,
@@ -553,75 +340,75 @@ export class GpuLayer {
     );
 
     const indicesBufferSize = data.totalCount * 4;
-    this.visibleIndicesBuffer = this.context.device.createBuffer({
+    this.visibleIndicesBuffer = device.createBuffer({
       label: 'visible-point-indices',
       size: indicesBufferSize,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.VERTEX,
     });
 
-    this.atomicCounterBuffer = this.context.device.createBuffer({
+    this.atomicCounterBuffer = device.createBuffer({
       label: 'visible-point-count',
       size: 4,
       // COPY_SRC: 計測（readDrawnCount）が描画点数を atomicCounter から読み戻すために必要。
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
     });
 
-    this.indirectBuffer = this.context.device.createBuffer({
+    this.indirectBuffer = device.createBuffer({
       label: 'point-indirect-arguments',
       size: 20,
       usage: GPUBufferUsage.INDIRECT | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
 
     const indices = new Uint16Array([0, 1, 2, 2, 1, 3]);
-    this.indexBuffer = this.context.device.createBuffer({
+    this.indexBuffer = device.createBuffer({
       size: indices.byteLength,
       usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
     });
-    this.context.device.queue.writeBuffer(this.indexBuffer, 0, indices);
+    device.queue.writeBuffer(this.indexBuffer, 0, indices);
 
-    this.renderUniformBuffer = this.context.device.createBuffer({
+    this.renderUniformBuffer = device.createBuffer({
       size: RENDER_UNIFORM_SIZE,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
 
-    this.computeUniformBuffer = this.context.device.createBuffer({
+    this.computeUniformBuffer = device.createBuffer({
       size: FILTER_UNIFORM_SIZE,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
 
     // フィルター済みポイント用バッファ
-    this.filteredIndicesBuffer = this.context.device.createBuffer({
+    this.filteredIndicesBuffer = device.createBuffer({
       size: indicesBufferSize,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.VERTEX,
     });
 
-    this.filteredCounterBuffer = this.context.device.createBuffer({
+    this.filteredCounterBuffer = device.createBuffer({
       size: 4,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
 
-    this.filteredIndirectBuffer = this.context.device.createBuffer({
+    this.filteredIndirectBuffer = device.createBuffer({
       size: 20,
       usage: GPUBufferUsage.INDIRECT | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
 
-    this.filteredRenderUniformBuffer = this.context.device.createBuffer({
+    this.filteredRenderUniformBuffer = device.createBuffer({
       size: RENDER_UNIFORM_SIZE,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
 
     // 受動層描画用 uniform（renderMode=1）と composite 用 uniform（maxAlpha）。
-    this.recededRenderUniformBuffer = this.context.device.createBuffer({
+    this.recededRenderUniformBuffer = device.createBuffer({
       size: RENDER_UNIFORM_SIZE,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
-    this.compositeUniformBuffer = this.context.device.createBuffer({
+    this.compositeUniformBuffer = device.createBuffer({
       size: COMPOSITE_UNIFORM_SIZE,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
 
     const filterColumnsBufferSize = Math.max(16, data.totalCount * 16);
-    this.filterColumnsBuffer = this.context.device.createBuffer({
+    this.filterColumnsBuffer = device.createBuffer({
       label: 'point-filter-columns',
       size: filterColumnsBufferSize,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
@@ -629,7 +416,7 @@ export class GpuLayer {
 
     // Visibility flags buffer: ceil(totalCount / 32) * 4 bytes (1 bit per point)
     const visibilityFlagsSize = Math.max(4, Math.ceil(data.totalCount / 32) * 4);
-    this.visibilityFlagsBuffer = this.context.device.createBuffer({
+    this.visibilityFlagsBuffer = device.createBuffer({
       label: 'where-visibility-flags',
       size: visibilityFlagsSize,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
@@ -637,81 +424,62 @@ export class GpuLayer {
     // Initialize all bits to 1 (all visible)
     const initialFlags = new Uint32Array(Math.ceil(data.totalCount / 32));
     initialFlags.fill(0xffffffff);
-    this.context.device.queue.writeBuffer(this.visibilityFlagsBuffer, 0, initialFlags);
+    device.queue.writeBuffer(this.visibilityFlagsBuffer, 0, initialFlags);
 
     this.lodSizeDistribution = data.lodSizeDistribution;
 
-    // selection 用バッファ（bitset + count + brush/count uniform）
-    this.createSelectionBuffers(data.totalCount);
+    // 固定長の選択バッファはデバイスごとに一度だけ作り、点数が変わっても使い続ける。
+    this.selectionCountBuffer = device.createBuffer({
+      size: 4,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
+    });
+    this.brushUniformBuffer = device.createBuffer({
+      size: BRUSH_UNIFORM_SIZE,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.countUniformBuffer = device.createBuffer({
+      size: COUNT_UNIFORM_SIZE,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.createSelectionBuffers(device, data.totalCount);
 
     this.updateUniforms();
   }
 
-  /**
-   * selection 用 GPU バッファ群を（再）生成し初期化する。
-   * selectionFlags（bitset）はサイズが totalCount に依存するため毎回作り直す。
-   * count/brush/count-uniform は固定サイズなので未生成時のみ作る。
-   */
-  private createSelectionBuffers(totalCount: number): void {
-    if (!this.context.device) return;
-
+  /** 点数に依存する選択・ホバーのビット列を作り直し、選択数と集計範囲を初期化する。 */
+  private createSelectionBuffers(device: GPUDevice, totalCount: number): void {
+    if (!this.selectionCountBuffer || !this.countUniformBuffer) return;
     this.selectionMask = null;
     this.pickHoverFlags = undefined;
     const wordCount = Math.max(1, Math.ceil(totalCount / 32));
 
     this.selectionFlagsBuffer?.destroy();
-    this.selectionFlagsBuffer = this.context.device.createBuffer({
+    this.selectionFlagsBuffer = device.createBuffer({
       size: wordCount * 4,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
     });
     // 初期状態は全 bit 0（未選択）
-    this.context.device.queue.writeBuffer(this.selectionFlagsBuffer, 0, new Uint32Array(wordCount));
+    device.queue.writeBuffer(this.selectionFlagsBuffer, 0, new Uint32Array(wordCount));
 
     // hover-mask bitset（selection と同型・別バッファ）。点集合が変わるたびに作り直してクリアする。
     this.hoverFlagsBuffer?.destroy();
-    this.hoverFlagsBuffer = this.context.device.createBuffer({
+    this.hoverFlagsBuffer = device.createBuffer({
       size: wordCount * 4,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
-    this.context.device.queue.writeBuffer(this.hoverFlagsBuffer, 0, new Uint32Array(wordCount));
+    device.queue.writeBuffer(this.hoverFlagsBuffer, 0, new Uint32Array(wordCount));
 
-    if (!this.selectionCountBuffer) {
-      this.selectionCountBuffer = this.context.device.createBuffer({
-        size: 4,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
-      });
-    }
-    this.context.device.queue.writeBuffer(this.selectionCountBuffer, 0, new Uint32Array([0]));
-
-    if (!this.brushUniformBuffer) {
-      this.brushUniformBuffer = this.context.device.createBuffer({
-        size: BRUSH_UNIFORM_SIZE,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-      });
-    }
-    if (!this.countUniformBuffer) {
-      this.countUniformBuffer = this.context.device.createBuffer({
-        size: COUNT_UNIFORM_SIZE,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-      });
-    }
+    device.queue.writeBuffer(this.selectionCountBuffer, 0, new Uint32Array([0]));
     // count uniform は wordCount のみ保持（N 変化時に更新）
-    this.context.device.queue.writeBuffer(
-      this.countUniformBuffer,
-      0,
-      new Uint32Array([wordCount, 0, 0, 0])
-    );
+    device.queue.writeBuffer(this.countUniformBuffer, 0, new Uint32Array([wordCount, 0, 0, 0]));
   }
 
   /**
    * バインドグループを作成する
    */
-  private createBindGroups(): void {
+  private createBindGroups(device: GPUDevice): void {
     if (
-      !this.context.device ||
-      !this.filterPipeline ||
-      !this.updateIndirectPipeline ||
-      !this.renderPipeline ||
+      !this.pipelines ||
       !this.allPointsBuffer ||
       !this.visibleIndicesBuffer ||
       !this.atomicCounterBuffer ||
@@ -725,8 +493,6 @@ export class GpuLayer {
       !this.filteredIndirectBuffer ||
       !this.filteredRenderUniformBuffer ||
       !this.recededRenderUniformBuffer ||
-      !this.brushSelectionPipeline ||
-      !this.countSelectionPipeline ||
       !this.selectionFlagsBuffer ||
       !this.selectionCountBuffer ||
       !this.hoverFlagsBuffer ||
@@ -736,8 +502,8 @@ export class GpuLayer {
       return;
     }
 
-    this.filterBindGroup = this.context.device.createBindGroup({
-      layout: this.filterPipeline.getBindGroupLayout(0),
+    this.filterBindGroup = device.createBindGroup({
+      layout: this.pipelines.filterPipeline.getBindGroupLayout(0),
       entries: [
         { binding: 0, resource: { buffer: this.allPointsBuffer } },
         { binding: 1, resource: { buffer: this.visibleIndicesBuffer } },
@@ -750,24 +516,24 @@ export class GpuLayer {
       ],
     });
 
-    this.updateIndirectBindGroup = this.context.device.createBindGroup({
-      layout: this.updateIndirectPipeline.getBindGroupLayout(0),
+    this.updateIndirectBindGroup = device.createBindGroup({
+      layout: this.pipelines.updateIndirectPipeline.getBindGroupLayout(0),
       entries: [
         { binding: 0, resource: { buffer: this.atomicCounterBuffer } },
         { binding: 1, resource: { buffer: this.indirectBuffer } },
       ],
     });
 
-    this.filteredUpdateIndirectBindGroup = this.context.device.createBindGroup({
-      layout: this.updateIndirectPipeline.getBindGroupLayout(0),
+    this.filteredUpdateIndirectBindGroup = device.createBindGroup({
+      layout: this.pipelines.updateIndirectPipeline.getBindGroupLayout(0),
       entries: [
         { binding: 0, resource: { buffer: this.filteredCounterBuffer } },
         { binding: 1, resource: { buffer: this.filteredIndirectBuffer } },
       ],
     });
 
-    this.renderBindGroup = this.context.device.createBindGroup({
-      layout: this.renderPipeline.getBindGroupLayout(0),
+    this.renderBindGroup = device.createBindGroup({
+      layout: this.pipelines.renderPipeline.getBindGroupLayout(0),
       entries: [
         { binding: 0, resource: { buffer: this.renderUniformBuffer } },
         { binding: 1, resource: { buffer: this.allPointsBuffer } },
@@ -780,8 +546,8 @@ export class GpuLayer {
     });
 
     // 受動層描画用（renderMode=1）。renderBindGroup と同じ可視インデックスで uniform だけ差し替え。
-    this.recededRenderBindGroup = this.context.device.createBindGroup({
-      layout: this.renderPipeline.getBindGroupLayout(0),
+    this.recededRenderBindGroup = device.createBindGroup({
+      layout: this.pipelines.renderPipeline.getBindGroupLayout(0),
       entries: [
         { binding: 0, resource: { buffer: this.recededRenderUniformBuffer } },
         { binding: 1, resource: { buffer: this.allPointsBuffer } },
@@ -793,8 +559,8 @@ export class GpuLayer {
       ],
     });
 
-    this.filteredRenderBindGroup = this.context.device.createBindGroup({
-      layout: this.renderPipeline.getBindGroupLayout(0),
+    this.filteredRenderBindGroup = device.createBindGroup({
+      layout: this.pipelines.renderPipeline.getBindGroupLayout(0),
       entries: [
         { binding: 0, resource: { buffer: this.filteredRenderUniformBuffer } },
         { binding: 1, resource: { buffer: this.allPointsBuffer } },
@@ -806,8 +572,8 @@ export class GpuLayer {
       ],
     });
 
-    this.brushSelectionBindGroup = this.context.device.createBindGroup({
-      layout: this.brushSelectionPipeline.getBindGroupLayout(0),
+    this.brushSelectionBindGroup = device.createBindGroup({
+      layout: this.pipelines.brushSelectionPipeline.getBindGroupLayout(0),
       entries: [
         { binding: 0, resource: { buffer: this.allPointsBuffer } },
         { binding: 1, resource: { buffer: this.selectionFlagsBuffer } },
@@ -817,8 +583,8 @@ export class GpuLayer {
       ],
     });
 
-    this.countSelectionBindGroup = this.context.device.createBindGroup({
-      layout: this.countSelectionPipeline.getBindGroupLayout(0),
+    this.countSelectionBindGroup = device.createBindGroup({
+      layout: this.pipelines.countSelectionPipeline.getBindGroupLayout(0),
       entries: [
         { binding: 0, resource: { buffer: this.selectionFlagsBuffer } },
         { binding: 1, resource: { buffer: this.selectionCountBuffer } },
@@ -832,7 +598,8 @@ export class GpuLayer {
    * @param data 新しいポイントデータ
    */
   uploadAllPoints(data: AllPointsData): void {
-    if (!this.context.device) return;
+    const device = this.context.device;
+    if (!device) return;
 
     this.invalidateTiming();
 
@@ -846,51 +613,47 @@ export class GpuLayer {
       this.filteredIndicesBuffer?.destroy();
 
       const pointsBufferSize = newTotalCount * 16;
-      this.allPointsBuffer = this.context.device.createBuffer({
+      this.allPointsBuffer = device.createBuffer({
         size: pointsBufferSize,
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
       });
 
       const indicesBufferSize = newTotalCount * 4;
-      this.visibleIndicesBuffer = this.context.device.createBuffer({
+      this.visibleIndicesBuffer = device.createBuffer({
         size: indicesBufferSize,
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.VERTEX,
       });
 
-      this.filteredIndicesBuffer = this.context.device.createBuffer({
+      this.filteredIndicesBuffer = device.createBuffer({
         size: indicesBufferSize,
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.VERTEX,
       });
 
       // Recreate visibility flags buffer
       const visibilityFlagsSize = Math.max(4, Math.ceil(newTotalCount / 32) * 4);
-      this.visibilityFlagsBuffer = this.context.device.createBuffer({
+      this.visibilityFlagsBuffer = device.createBuffer({
         size: visibilityFlagsSize,
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
       });
       // Initialize all bits to 1 (all visible)
       const initialFlags = new Uint32Array(Math.ceil(newTotalCount / 32));
       initialFlags.fill(0xffffffff);
-      this.context.device.queue.writeBuffer(this.visibilityFlagsBuffer, 0, initialFlags);
+      device.queue.writeBuffer(this.visibilityFlagsBuffer, 0, initialFlags);
       this.whereFilterEnabled = false;
     }
 
     if (countChanged) {
-      // ポイント集合が変わった（増減いずれも）。selection は index(rowid) ベースのため無効化し、
-      // bitset / count / countUniform を新しい totalCount に合わせて作り直してクリアする。
-      // 縮小時に作り直さないと、旧 bitset の範囲外 bit が count されて getSelectionCount() が
-      // 過大になり、存在しない点の減衰が残ってしまう（同一カウントの再 materialize 時は
-      // rowid が不変なので selection を保持する）。createBindGroups は拡大時に作り直した
-      // 大バッファと新しい selection バッファの両方を rebind する。
-      this.createSelectionBuffers(newTotalCount);
-      this.createBindGroups();
+      // 縮小時にもビット列を作り直し、範囲外の古い選択が件数に残るのを防ぐ。
+      // 同じ点数の属性更新では点 ID が変わらないため、選択を保持する。
+      this.createSelectionBuffers(device, newTotalCount);
+      this.createBindGroups(device);
     }
 
     this.totalPointCount = newTotalCount;
     this.filterResultValid = false;
 
     if (this.allPointsBuffer) {
-      this.context.device.queue.writeBuffer(
+      device.queue.writeBuffer(
         this.allPointsBuffer,
         0,
         data.instanceData.buffer,
@@ -937,7 +700,8 @@ export class GpuLayer {
 
   /** 色だけの更新では描画用の uniform を書き換え、絞り込み結果を再利用する。 */
   updateUniforms(scope: 'all' | 'render' = 'all'): void {
-    if (!this.context.device || !this.renderUniformBuffer || !this.computeUniformBuffer) {
+    const device = this.context.device;
+    if (!device || !this.renderUniformBuffer || !this.computeUniformBuffer) {
       return;
     }
 
@@ -956,7 +720,7 @@ export class GpuLayer {
       clampReceded: this.recededClampEnabled,
       recededColor: this.recededColor,
     });
-    const queue = this.context.device.queue;
+    const queue = device.queue;
     queue.writeBuffer(this.renderUniformBuffer, 0, renderUniformData);
     if (this.recededRenderUniformBuffer) {
       queue.writeBuffer(
@@ -968,11 +732,7 @@ export class GpuLayer {
 
     // composite uniform（受動層の累積 alpha 上限）
     if (this.compositeUniformBuffer) {
-      this.context.device.queue.writeBuffer(
-        this.compositeUniformBuffer,
-        0,
-        new Float32Array([this.recededMaxAlpha])
-      );
+      queue.writeBuffer(this.compositeUniformBuffer, 0, new Float32Array([this.recededMaxAlpha]));
     }
 
     if (this.filteredRenderUniformBuffer) {
@@ -1016,21 +776,11 @@ export class GpuLayer {
   }
 
   /**
-   * 散布図をレンダリングする
-   */
-  /**
    * 受動層オフスクリーンRT と composite bind group を canvas サイズに合わせて用意する。
    * サイズ変化時は作り直す。準備できれば true（受動クランプの3パスを実行可能）。
    */
-  private ensureOffscreen(): boolean {
-    const device = this.context.device;
-    if (
-      !device ||
-      !this.compositePipeline ||
-      !this.compositeSampler ||
-      !this.compositeUniformBuffer ||
-      !this.recededRenderBindGroup
-    ) {
+  private ensureOffscreen(device: GPUDevice): boolean {
+    if (!this.pipelines || !this.compositeUniformBuffer || !this.recededRenderBindGroup) {
       return false;
     }
     const w = this.canvas.width;
@@ -1040,16 +790,16 @@ export class GpuLayer {
       this.offscreenTexture?.destroy();
       this.offscreenTexture = device.createTexture({
         size: { width: w, height: h },
-        format: this.context.format,
+        format: this.pipelines.format,
         usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
       });
       this.offscreenWidth = w;
       this.offscreenHeight = h;
       this.compositeBindGroup = device.createBindGroup({
-        layout: this.compositePipeline.getBindGroupLayout(0),
+        layout: this.pipelines.compositePipeline.getBindGroupLayout(0),
         entries: [
           { binding: 0, resource: { buffer: this.compositeUniformBuffer } },
-          { binding: 1, resource: this.compositeSampler },
+          { binding: 1, resource: this.pipelines.compositeSampler },
           { binding: 2, resource: this.offscreenTexture.createView() },
         ],
       });
@@ -1068,13 +818,11 @@ export class GpuLayer {
   }
 
   private renderFrame(): void {
+    const device = this.context.device;
     if (
       this.disposed ||
-      !this.context.device ||
-      !this.context.context ||
-      !this.filterPipeline ||
-      !this.updateIndirectPipeline ||
-      !this.renderPipeline ||
+      !device ||
+      !this.pipelines ||
       !this.quadVertexBuffer ||
       !this.filterBindGroup ||
       !this.updateIndirectBindGroup ||
@@ -1104,7 +852,7 @@ export class GpuLayer {
     }
 
     const isGrayed = this.filteredPointDisplayMode === 'grayed';
-    const commandEncoder = this.context.device.createCommandEncoder();
+    const commandEncoder = device.createCommandEncoder();
     const sample = this.frameTimer?.beginFrame();
     const sampledKeepRatio = this.adaptiveLod.keepRatio;
     const timingGeneration = this.timingGeneration;
@@ -1114,8 +862,8 @@ export class GpuLayer {
     try {
       if (!this.filterResultValid) {
         _computeRan = true;
-        this.context.device.queue.writeBuffer(this.atomicCounterBuffer, 0, new Uint32Array([0]));
-        this.context.device.queue.writeBuffer(this.filteredCounterBuffer, 0, new Uint32Array([0]));
+        device.queue.writeBuffer(this.atomicCounterBuffer, 0, new Uint32Array([0]));
+        device.queue.writeBuffer(this.filteredCounterBuffer, 0, new Uint32Array([0]));
 
         {
           const computePass = commandEncoder.beginComputePass({
@@ -1123,7 +871,7 @@ export class GpuLayer {
               ? { querySet: sample.querySet, beginningOfPassWriteIndex: 0 }
               : undefined,
           });
-          computePass.setPipeline(this.filterPipeline);
+          computePass.setPipeline(this.pipelines.filterPipeline);
           computePass.setBindGroup(0, this.filterBindGroup);
           const workgroupCount = Math.ceil(this.totalPointCount / 256);
           computePass.dispatchWorkgroups(workgroupCount);
@@ -1133,7 +881,7 @@ export class GpuLayer {
         // 可視ポイント用Indirect Buffer更新
         {
           const computePass = commandEncoder.beginComputePass();
-          computePass.setPipeline(this.updateIndirectPipeline);
+          computePass.setPipeline(this.pipelines.updateIndirectPipeline);
           computePass.setBindGroup(0, this.updateIndirectBindGroup);
           computePass.dispatchWorkgroups(1);
           computePass.end();
@@ -1142,7 +890,7 @@ export class GpuLayer {
         // フィルター済みポイント用Indirect Buffer更新
         if (isGrayed) {
           const computePass = commandEncoder.beginComputePass();
-          computePass.setPipeline(this.updateIndirectPipeline);
+          computePass.setPipeline(this.pipelines.updateIndirectPipeline);
           computePass.setBindGroup(0, this.filteredUpdateIndirectBindGroup);
           computePass.dispatchWorkgroups(1);
           computePass.end();
@@ -1151,7 +899,7 @@ export class GpuLayer {
         this.filterResultValid = true;
       }
 
-      if (this.recededClampEnabled && this.ensureOffscreen()) {
+      if (this.recededClampEnabled && this.ensureOffscreen(device)) {
         // ── 受動層クランプ: 受動(dim/gray)をオフスクリーンに通常累積 → 合成時に alpha 頭打ち → 焦点を上に ──
         // 1) 受動層（renderMode=1）をオフスクリーン（透明クリア）に累積描画。
         {
@@ -1169,7 +917,7 @@ export class GpuLayer {
               },
             ],
           });
-          offPass.setPipeline(this.renderPipeline);
+          offPass.setPipeline(this.pipelines.renderPipeline);
           offPass.setVertexBuffer(0, this.quadVertexBuffer);
           offPass.setIndexBuffer(this.indexBuffer!, 'uint16');
           // フィルター不一致点（grayedMode=1）も受動なので、ここで累積してクランプ対象にする
@@ -1185,31 +933,17 @@ export class GpuLayer {
         }
         // 2) main: 背景クリア → 受動層を clamp 合成 → 焦点層(renderMode=2)。
         {
-          const textureView = this.context.context.getCurrentTexture().createView();
-          const mainPass = commandEncoder.beginRenderPass({
-            timestampWrites: sample?.querySet
-              ? { querySet: sample.querySet, endOfPassWriteIndex: 1 }
-              : undefined,
-            colorAttachments: [
-              {
-                view: textureView,
-                clearValue: {
-                  r: this.backgroundColor.r,
-                  g: this.backgroundColor.g,
-                  b: this.backgroundColor.b,
-                  a: this.backgroundColor.a,
-                },
-                loadOp: 'clear',
-                storeOp: 'store',
-              },
-            ],
-          });
+          const mainPass = this.context.beginCanvasPass(
+            commandEncoder,
+            this.backgroundColor,
+            sample?.querySet ? { querySet: sample.querySet, endOfPassWriteIndex: 1 } : undefined
+          );
           // 不一致点も含めた受動層をフルスクリーン三角形で合成する。
-          mainPass.setPipeline(this.compositePipeline!);
+          mainPass.setPipeline(this.pipelines.compositePipeline);
           mainPass.setBindGroup(0, this.compositeBindGroup!);
           mainPass.draw(3);
           // 焦点層（renderMode=2 で受動を discard）。
-          mainPass.setPipeline(this.renderPipeline);
+          mainPass.setPipeline(this.pipelines.renderPipeline);
           mainPass.setVertexBuffer(0, this.quadVertexBuffer);
           mainPass.setIndexBuffer(this.indexBuffer!, 'uint16');
           mainPass.setBindGroup(0, this.renderBindGroup);
@@ -1218,31 +952,19 @@ export class GpuLayer {
         }
       } else {
         // ── 従来の単一パス（受動クランプ無効＝後方互換）──
-        const textureView = this.context.context.getCurrentTexture().createView();
-        const renderPass = commandEncoder.beginRenderPass({
-          timestampWrites: sample?.querySet
+        const renderPass = this.context.beginCanvasPass(
+          commandEncoder,
+          this.backgroundColor,
+          sample?.querySet
             ? {
                 querySet: sample.querySet,
                 beginningOfPassWriteIndex: _computeRan ? undefined : 0,
                 endOfPassWriteIndex: 1,
               }
-            : undefined,
-          colorAttachments: [
-            {
-              view: textureView,
-              clearValue: {
-                r: this.backgroundColor.r,
-                g: this.backgroundColor.g,
-                b: this.backgroundColor.b,
-                a: this.backgroundColor.a,
-              },
-              loadOp: 'clear',
-              storeOp: 'store',
-            },
-          ],
-        });
+            : undefined
+        );
 
-        renderPass.setPipeline(this.renderPipeline);
+        renderPass.setPipeline(this.pipelines.renderPipeline);
         renderPass.setVertexBuffer(0, this.quadVertexBuffer);
         renderPass.setIndexBuffer(this.indexBuffer!, 'uint16');
 
@@ -1260,7 +982,7 @@ export class GpuLayer {
 
       sample?.resolve(commandEncoder);
       const submittedAt = performance.now();
-      this.context.device.queue.submit([commandEncoder.finish()]);
+      device.queue.submit([commandEncoder.finish()]);
       if (_computeRan) this.drawnFilter = this.pendingFilter;
       submitted = true;
       if (_computeRan) this.needsTimingSample = !sample;
@@ -1544,21 +1266,22 @@ export class GpuLayer {
    * @param columnCount 有効なカラム数（0-4）
    */
   uploadFilterColumns(data: Float32Array): void {
-    if (!this.context.device) return;
+    const device = this.context.device;
+    if (!device) return;
 
     this.invalidateTiming();
     const requiredSize = this.totalPointCount * 16;
 
     if (!this.filterColumnsBuffer || data.byteLength > requiredSize) {
       this.filterColumnsBuffer?.destroy();
-      this.filterColumnsBuffer = this.context.device.createBuffer({
+      this.filterColumnsBuffer = device.createBuffer({
         size: Math.max(16, data.byteLength),
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
       });
-      this.createBindGroups();
+      this.createBindGroups(device);
     }
 
-    this.context.device.queue.writeBuffer(
+    device.queue.writeBuffer(
       this.filterColumnsBuffer,
       0,
       data.buffer,
@@ -1572,7 +1295,7 @@ export class GpuLayer {
    * GPUフィルター条件を設定する
    * @param conditions フィルター条件の配列
    */
-  setGpuFilterConditions(conditions: RenderFilterCondition[]): void {
+  setGpuFilterConditions(conditions: readonly PointFilterRange[]): void {
     this.invalidateTiming();
     this.gpuFilterConditions = conditions;
     this.filterResultValid = false;
@@ -1585,7 +1308,8 @@ export class GpuLayer {
    * @param enabled フラグフィルタを有効にするか
    */
   uploadVisibilityFlags(flags: Uint32Array, enabled: boolean): void {
-    if (!this.context.device || !this.visibilityFlagsBuffer) return;
+    const device = this.context.device;
+    if (!device || !this.visibilityFlagsBuffer) return;
 
     this.invalidateTiming();
     const requiredSize = flags.byteLength;
@@ -1593,14 +1317,14 @@ export class GpuLayer {
 
     if (requiredSize > currentSize) {
       this.visibilityFlagsBuffer.destroy();
-      this.visibilityFlagsBuffer = this.context.device.createBuffer({
+      this.visibilityFlagsBuffer = device.createBuffer({
         size: requiredSize,
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
       });
-      this.createBindGroups();
+      this.createBindGroups(device);
     }
 
-    this.context.device.queue.writeBuffer(
+    device.queue.writeBuffer(
       this.visibilityFlagsBuffer,
       0,
       flags.buffer,
@@ -1616,12 +1340,13 @@ export class GpuLayer {
    * WHERE条件フラグをクリア（全ポイント可視）
    */
   clearVisibilityFlags(): void {
-    if (!this.context.device || !this.visibilityFlagsBuffer) return;
+    const device = this.context.device;
+    if (!device || !this.visibilityFlagsBuffer) return;
 
     this.invalidateTiming();
     const clearFlags = new Uint32Array(Math.ceil(this.totalPointCount / 32));
     clearFlags.fill(0xffffffff);
-    this.context.device.queue.writeBuffer(this.visibilityFlagsBuffer, 0, clearFlags);
+    device.queue.writeBuffer(this.visibilityFlagsBuffer, 0, clearFlags);
     this.whereFilterEnabled = false;
     this.filterResultValid = false;
     this.updateUniforms();
@@ -1732,8 +1457,9 @@ export class GpuLayer {
    * @param options 合成モード（既定 'replace'）/ 対象集合（既定 'filtered-data'）
    */
   brushSelect(bounds: BrushBounds, options?: BrushOptions): Promise<boolean> | undefined {
+    const device = this.context.device;
     if (
-      !this.context.device ||
+      !device ||
       !this.selectionFlagsBuffer ||
       !this.brushUniformBuffer ||
       !this.brushSelectionBindGroup ||
@@ -1752,10 +1478,10 @@ export class GpuLayer {
       applyFilter: target === 'filtered-data',
       whereFilterEnabled: this.whereFilterEnabled,
     });
-    this.context.device.queue.writeBuffer(this.brushUniformBuffer, 0, brushData);
+    device.queue.writeBuffer(this.brushUniformBuffer, 0, brushData);
 
-    this.dispatchBrushAndCount();
-    return this.readBrushSelection(this.selectionFlagsBuffer);
+    this.dispatchBrushAndCount(device);
+    return this.readBrushSelection(device, this.selectionFlagsBuffer);
   }
 
   /**
@@ -1776,7 +1502,8 @@ export class GpuLayer {
    * GPU で brush せず CPU 側で bitset を構築してアップロードする。
    */
   setSelectedPointIds(ids: Iterable<number>): void {
-    if (!this.context.device || !this.selectionFlagsBuffer || !this.selectionCountBuffer) return;
+    const device = this.context.device;
+    if (!device || !this.selectionFlagsBuffer || !this.selectionCountBuffer) return;
 
     const wordCount = Math.max(1, Math.ceil(this.totalPointCount / 32));
     const bitset = new Uint32Array(wordCount);
@@ -1793,8 +1520,8 @@ export class GpuLayer {
         }
       }
     }
-    this.context.device.queue.writeBuffer(this.selectionFlagsBuffer, 0, bitset);
-    this.context.device.queue.writeBuffer(this.selectionCountBuffer, 0, new Uint32Array([count]));
+    device.queue.writeBuffer(this.selectionFlagsBuffer, 0, bitset);
+    device.queue.writeBuffer(this.selectionCountBuffer, 0, new Uint32Array([count]));
     this.selectionMask = count
       ? { flags: bitset, ids: count <= DIRECT_PICK_LIMIT ? directIds : undefined }
       : null;
@@ -1804,11 +1531,12 @@ export class GpuLayer {
    * selection を全クリアする。
    */
   clearSelection(): void {
+    const device = this.context.device;
     this.selectionMask = null;
-    if (!this.context.device || !this.selectionFlagsBuffer || !this.selectionCountBuffer) return;
+    if (!device || !this.selectionFlagsBuffer || !this.selectionCountBuffer) return;
     const wordCount = Math.max(1, Math.ceil(this.totalPointCount / 32));
-    this.context.device.queue.writeBuffer(this.selectionFlagsBuffer, 0, new Uint32Array(wordCount));
-    this.context.device.queue.writeBuffer(this.selectionCountBuffer, 0, new Uint32Array([0]));
+    device.queue.writeBuffer(this.selectionFlagsBuffer, 0, new Uint32Array(wordCount));
+    device.queue.writeBuffer(this.selectionCountBuffer, 0, new Uint32Array([0]));
   }
 
   /**
@@ -1818,7 +1546,8 @@ export class GpuLayer {
    * GPU 常駐 selection を一切触らないため getSelectionCount / brush / 投稿リストを汚染しない。
    */
   setHoveredPointIds(ids: Iterable<number>): void {
-    if (!this.context.device || !this.hoverFlagsBuffer) return;
+    const device = this.context.device;
+    if (!device || !this.hoverFlagsBuffer) return;
 
     const wordCount = Math.max(1, Math.ceil(this.totalPointCount / 32));
     const bitset = new Uint32Array(wordCount);
@@ -1829,7 +1558,7 @@ export class GpuLayer {
         bitset[w] |= mask;
       }
     }
-    this.context.device.queue.writeBuffer(this.hoverFlagsBuffer, 0, bitset);
+    device.queue.writeBuffer(this.hoverFlagsBuffer, 0, bitset);
     this.pickHoverFlags = bitset;
   }
 
@@ -1837,10 +1566,11 @@ export class GpuLayer {
    * hover-mask を全クリアする（selection には影響しない）。
    */
   clearHover(): void {
+    const device = this.context.device;
     this.pickHoverFlags = undefined;
-    if (!this.context.device || !this.hoverFlagsBuffer) return;
+    if (!device || !this.hoverFlagsBuffer) return;
     const wordCount = Math.max(1, Math.ceil(this.totalPointCount / 32));
-    this.context.device.queue.writeBuffer(this.hoverFlagsBuffer, 0, new Uint32Array(wordCount));
+    device.queue.writeBuffer(this.hoverFlagsBuffer, 0, new Uint32Array(wordCount));
   }
 
   /**
@@ -1968,8 +1698,8 @@ export class GpuLayer {
   }
 
   /** 読み戻しの開始後にブラシ・直接指定・解除・破棄があれば、古い結果を反映しない。 */
-  private readBrushSelection(buffer: GPUBuffer): Promise<boolean> {
-    const pending: Promise<boolean> = this.readSelectionBuffer(buffer).then(
+  private readBrushSelection(device: GPUDevice, buffer: GPUBuffer): Promise<boolean> {
+    const pending: Promise<boolean> = this.readSelectionBuffer(device, buffer).then(
       (flags) => {
         if (this.selectionMask !== pending) return false;
         this.selectionMask = flags.some((word) => word !== 0) ? { flags } : null;
@@ -1989,7 +1719,7 @@ export class GpuLayer {
   }
 
   /** ブラシ結果の読み戻し待ちに視点が変わっても、入力時の描画条件で調べる。 */
-  getPickState() {
+  getPickState(): PointPickState {
     return {
       filter: this.drawnFilter,
       hoverFlags: this.pickHoverFlags,
@@ -2001,13 +1731,13 @@ export class GpuLayer {
   }
 
   async getSelectionCount(): Promise<number> {
-    if (!this.context.device || !this.selectionCountBuffer) return 0;
-    return (await this.readSelectionBuffer(this.selectionCountBuffer))[0];
+    const device = this.context.device;
+    if (!device || !this.selectionCountBuffer) return 0;
+    return (await this.readSelectionBuffer(device, this.selectionCountBuffer))[0];
   }
 
   /** 選択数と選択ビット列は独立して読み、件数だけの問い合わせで全体を転送しない。 */
-  private async readSelectionBuffer(source: GPUBuffer): Promise<Uint32Array> {
-    const device = this.context.device!;
+  private async readSelectionBuffer(device: GPUDevice, source: GPUBuffer): Promise<Uint32Array> {
     const staging = device.createBuffer({
       size: source.size,
       usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
@@ -2028,24 +1758,22 @@ export class GpuLayer {
   }
 
   /** brush pass → count pass を1回の submit で実行する */
-  private dispatchBrushAndCount(): void {
+  private dispatchBrushAndCount(device: GPUDevice): void {
     if (
-      !this.context.device ||
-      !this.brushSelectionPipeline ||
+      !this.pipelines ||
       !this.brushSelectionBindGroup ||
-      !this.countSelectionPipeline ||
       !this.countSelectionBindGroup ||
       !this.selectionCountBuffer
     ) {
       return;
     }
     // count を 0 にリセットしてから popcount で積算する（submit より前に queue 投入）
-    this.context.device.queue.writeBuffer(this.selectionCountBuffer, 0, new Uint32Array([0]));
+    device.queue.writeBuffer(this.selectionCountBuffer, 0, new Uint32Array([0]));
 
-    const encoder = this.context.device.createCommandEncoder();
+    const encoder = device.createCommandEncoder();
     {
       const pass = encoder.beginComputePass();
-      pass.setPipeline(this.brushSelectionPipeline);
+      pass.setPipeline(this.pipelines.brushSelectionPipeline);
       pass.setBindGroup(0, this.brushSelectionBindGroup);
       pass.dispatchWorkgroups(Math.ceil(this.totalPointCount / 256));
       pass.end();
@@ -2053,12 +1781,12 @@ export class GpuLayer {
     {
       const wordCount = Math.max(1, Math.ceil(this.totalPointCount / 32));
       const pass = encoder.beginComputePass();
-      pass.setPipeline(this.countSelectionPipeline);
+      pass.setPipeline(this.pipelines.countSelectionPipeline);
       pass.setBindGroup(0, this.countSelectionBindGroup);
       pass.dispatchWorkgroups(Math.ceil(wordCount / 256));
       pass.end();
     }
-    this.context.device.queue.submit([encoder.finish()]);
+    device.queue.submit([encoder.finish()]);
   }
 
   /** 画面座標（物理ピクセル, y 下向き）→ データ空間座標 */
@@ -2123,6 +1851,7 @@ export class GpuLayer {
     this.brushUniformBuffer?.destroy();
     this.countUniformBuffer?.destroy();
     this.lodSizeDistribution = undefined;
+    this.pipelines = null;
     this.context.destroy();
   }
 }

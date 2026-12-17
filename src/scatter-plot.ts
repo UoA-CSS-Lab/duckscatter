@@ -21,8 +21,9 @@ import type {
   PointAttributes,
 } from './types.js';
 import { DataLayer, type ParquetData } from './data/index.js';
+import type { PointFilterRange } from './data/point-visibility.js';
 import { GpuLayer } from './renderer/index.js';
-import { LabelLayer } from './ui/index.js';
+import { LabelLayer, MouseGesture, wheelZoom } from './ui/index.js';
 import { EventEmitter } from './event-emitter.js';
 import { createError } from './errors.js';
 import { WebGPUInitializationError } from './renderer/gpu-errors.js';
@@ -32,7 +33,6 @@ import {
   projectPoint,
   scatterScale,
   unprojectPoint,
-  wheelZoom,
   worldBounds,
 } from './util/view-transform.js';
 
@@ -50,6 +50,8 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
   private readonly dataLayer: DataLayer;
   private gpuLayer: GpuLayer;
   private labelLayer: LabelLayer;
+  /** パンとブラシの排他制御は、どちらの操作も受け取るプロットが管理する。 */
+  private readonly gesture: MouseGesture;
   private readonly canvas: HTMLCanvasElement;
   private readonly webGPUEnabled: boolean;
   /** 初期化と更新の途中に、古いフィルターで候補を公開しないための状態。 */
@@ -105,8 +107,16 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
       onError: (error) => this.emitError(error),
     });
 
+    this.gesture = new MouseGesture(this.canvas, (dx, dy, start) => {
+      if (start) {
+        this.cancelFlyTo();
+        this.emit('interactionstart', { type: 'dragPan', event: start });
+      }
+      if (!this.destroyed) this.pan(dx, dy);
+    });
     this.labelLayer = new LabelLayer({
       canvas: options.canvas,
+      gesture: this.gesture,
       labelFontSize: options.labels?.fontSize,
       filterLambda: options.labels?.filterLambda,
       unmatchedLabelOpacity: options.labels?.unmatchedLabelOpacity,
@@ -114,13 +124,6 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
       onLabelClick: options.labels?.onClick,
       pickPoint: (x, y) => this.pickPoint(x, y),
       onPointClick: (pointId, event) => this.emit('pointclick', { pointId, event }),
-      onPan: (dx, dy, start) => {
-        if (start) {
-          this.cancelFlyTo();
-          this.emit('interactionstart', { type: 'dragPan', event: start });
-        }
-        if (!this.destroyed) this.pan(dx, dy);
-      },
       onPointHover: options.interaction?.onPointHover,
       onLabelHover: options.interaction?.onLabelHover,
       hoverOutlineOptions: options.labels?.hoverOutlineOptions,
@@ -142,7 +145,7 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
     this.currentGpuWhereConditions = options.data.gpuWhereConditions ?? [];
     this.initialFilteredPointDisplayMode = options.data.filteredPointDisplayMode;
     if (options.interaction?.wheelZoom) this.setWheelZoom(true);
-    if (options.interaction?.dragPan) this.labelLayer.gesture.setDragPan(true);
+    if (options.interaction?.dragPan) this.gesture.setDragPan(true);
   }
 
   /**
@@ -355,15 +358,16 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
    */
   render(): void {
     if (this.webGPUEnabled) this.gpuLayer.render();
+    // ラベルの描画と変更通知は、同じフレームの視点を使う。
+    const view = this.getViewState();
     const mask = this.gpuLayer.getSelectionMask();
     if (mask && !(mask instanceof Promise)) {
       const { style, pointAlpha, pointSizeScale } = this.gpuLayer.getPickState();
       const grayedPointColor = this.gpuLayer.getGrayedPointColor();
-      this.labelLayer.render({ mask, style, pointAlpha, pointSizeScale, grayedPointColor });
+      this.labelLayer.render(view, { mask, style, pointAlpha, pointSizeScale, grayedPointColor });
     } else {
-      this.labelLayer.render(null);
+      this.labelLayer.render(view, null);
     }
-    const view = this.getViewState();
     const previous = this.lastView;
     if (
       !previous ||
@@ -517,7 +521,7 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
         this.setWheelZoom(options.interaction.wheelZoom);
       }
       if (options.interaction.dragPan !== undefined && !this.destroyed) {
-        this.labelLayer.gesture.setDragPan(options.interaction.dragPan);
+        this.gesture.setDragPan(options.interaction.dragPan);
       }
       this.labelLayer.updateOptions({
         onPointHover: options.interaction?.onPointHover,
@@ -610,7 +614,6 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
   setZoom(zoom: number): void {
     this.cancelFlyTo();
     this.gpuLayer.setZoom(zoom);
-    this.syncLabelViewTransform();
     this.render();
   }
 
@@ -655,7 +658,6 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
   zoomToPoint(newZoom: number, screenX: number, screenY: number): void {
     this.cancelFlyTo();
     this.gpuLayer.zoomToPoint(newZoom, screenX, screenY);
-    this.syncLabelViewTransform();
     this.render();
   }
 
@@ -665,7 +667,6 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
   resetView(): void {
     this.cancelFlyTo();
     this.gpuLayer.setView(1, 0, 0);
-    this.syncLabelViewTransform();
     this.render();
   }
 
@@ -677,7 +678,6 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
   setPan(x: number, y: number): void {
     this.cancelFlyTo();
     this.gpuLayer.setPan(x, y);
-    this.syncLabelViewTransform();
     this.render();
   }
 
@@ -735,7 +735,6 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
           flight.frame = requestAnimationFrame(step);
         }
         this.gpuLayer.setView(z, panX, panY);
-        this.syncLabelViewTransform();
         this.render();
       };
       if (duration === 0) step(started);
@@ -842,24 +841,11 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
   }
 
   /**
-   * ラベルレイヤーのビュー変換をGPUレイヤーと同期する
-   */
-  private syncLabelViewTransform(): void {
-    const pan = this.gpuLayer.getPan();
-    this.labelLayer.updateViewTransform(this.gpuLayer.getZoom(), pan.x, pan.y);
-  }
-
-  /**
    * GpuWhereConditionをGpuLayer用の形式に変換する
    * @param conditions ユーザー指定のGPUフィルター条件
    * @returns GpuLayer用のフィルター条件配列
    */
-  private convertGpuWhereConditions(conditions: GpuWhereCondition[]): {
-    columnIndex: number;
-    min: number;
-    max: number;
-    fade?: { width: number; edges: 'both' | 'min' | 'max' };
-  }[] {
+  private convertGpuWhereConditions(conditions: GpuWhereCondition[]): PointFilterRange[] {
     const ignoredColumns = Array.from(
       new Set(
         conditions.filter((c) => !this.gpuFilterColumnMapping.has(c.column)).map((c) => c.column)
@@ -870,12 +856,7 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
     return conditions
       .filter((c) => this.gpuFilterColumnMapping.has(c.column))
       .map((c) => {
-        const converted: {
-          columnIndex: number;
-          min: number;
-          max: number;
-          fade?: { width: number; edges: 'both' | 'min' | 'max' };
-        } = {
+        const converted: PointFilterRange = {
           columnIndex: this.gpuFilterColumnMapping.get(c.column)!,
           min: c.min ?? -Infinity,
           max: c.max ?? Infinity,
@@ -1079,7 +1060,7 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
    */
   brushSelect(bounds: BrushBounds, options?: BrushOptions): void {
     this.cancelFlyTo();
-    this.labelLayer.gesture.cancel();
+    this.gesture.cancel();
     void this.gpuLayer.brushSelect(bounds, options)?.then(this.renderAfterBrush);
   }
 
@@ -1090,7 +1071,7 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
    */
   brushSelectScreenRect(rect: ScreenBrushRect, options?: BrushOptions): void {
     this.cancelFlyTo();
-    this.labelLayer.gesture.cancel();
+    this.gesture.cancel();
     void this.gpuLayer.brushSelectScreenRect(rect, options)?.then(this.renderAfterBrush);
   }
 
@@ -1148,7 +1129,7 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
   setBrushActive(active: boolean): void {
     // 矩形を確定する前に視点を固定する。終了通知では新しい移動を止めない。
     if (active) this.cancelFlyTo();
-    this.labelLayer.gesture.setBrushActive(active);
+    this.gesture.setBrushActive(active);
     this.gpuLayer.setBrushActive(active);
     // 矩形確定直後の終了通知では、空の選択を一瞬描かずに読み戻し後の描画にまとめる。
     if (!active && this.gpuLayer.getSelectionMask() instanceof Promise) return;
@@ -1188,6 +1169,7 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
     this.removeAllListeners();
     // 非同期の DB 切断を待つ前に、自動描画と画面上のイベント処理を止める。
     this.gpuLayer.destroy();
+    this.gesture.setDragPan(false);
     this.labelLayer.destroy();
     await this.dataLayer.destroy();
   }

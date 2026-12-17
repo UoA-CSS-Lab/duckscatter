@@ -1,2 +1,1 @@
-export { GpuLayer, type AllPointsData } from './gpu-layer.js';
-export type { LodSizeDistribution } from '../data/lod.js';
+export { GpuLayer } from './gpu-layer.js';
