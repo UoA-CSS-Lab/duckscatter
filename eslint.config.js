@@ -50,6 +50,8 @@ module.exports = tseslint.config(
   // Files to ignore
   {
     ignores: [
+      // 別の作業ツリーの設定とソースを、このプロジェクトの検査に混ぜない。
+      '.agents/worktrees/**',
       'node_modules/**',
       'dist/**',
       'build/**',
