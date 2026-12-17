@@ -8,6 +8,7 @@ interface SelectionPaint {
   style: Required<SelectionStyle>;
   pointAlpha: number;
   pointSizeScale: number;
+  grayedPointColor: Color4f | null;
 }
 
 export interface SelectionOverlay extends SelectionPaint {
@@ -24,21 +25,24 @@ export function drawSelectedPoints(
   data: DataLayer,
   view: ScatterPlotView,
   mask: SelectionMask,
-  { style, pointAlpha, pointSizeScale }: SelectionPaint
+  { style, pointAlpha, pointSizeScale, grayedPointColor }: SelectionPaint
 ): void {
   if (!isValidView(view)) return;
   const { color, fillAlpha, visible, addition, outline } = selectionAppearance(style, pointAlpha);
-  if (!visible) return;
+  if (!visible && !grayedPointColor) return;
   const { width, height, zoom, panX, panY } = view;
   const scale = pointSizeScale * Math.pow(zoom, 0.3);
   ctx.save();
-  if (color) ctx.fillStyle = cssColor(color);
+  const selectedFill = color && cssColor(color);
   if (outline) {
     ctx.strokeStyle = cssColor(style.selectedOutlineColor);
     ctx.lineWidth = outline;
   }
   data.forEachSelectedPoint(mask, (x, y, size, argb, fade) => {
-    if (!style.highlightSelected && argb >>> 24 === 0) return;
+    const alpha = color?.a ?? (style.highlightSelected ? 1 : (argb >>> 24) / 255);
+    const showSelection = visible && alpha > 0 && fade > 0;
+    const mixGray = grayedPointColor && fade < 1;
+    if (!showSelection && !mixGray) return;
     const radius = pointFillRadius(size, scale, addition);
     if (!radius) return;
     const p = worldToScreen(x, y, width, height, zoom, panX, panY);
@@ -46,15 +50,26 @@ export function drawSelectedPoints(
     const outer = radius + stroke;
     if (p.x <= -outer || p.y <= -outer || p.x >= width + outer || p.y >= height + outer) return;
 
-    ctx.globalAlpha = fillAlpha * fade;
-    if (!color) {
-      const alpha = style.highlightSelected ? 1 : (argb >>> 24) / 255;
-      ctx.fillStyle = `rgba(${(argb >>> 16) & 255}, ${(argb >>> 8) & 255}, ${argb & 255}, ${alpha})`;
+    if (mixGray) {
+      // 既定の選択色は全体の不透明度を無視するため、両端の実効 alpha を補間する。
+      const gray = 1 - fade;
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = cssColor({
+        r: gray * grayedPointColor.r + fade * (color?.r ?? ((argb >>> 16) & 255) / 255),
+        g: gray * grayedPointColor.g + fade * (color?.g ?? ((argb >>> 8) & 255) / 255),
+        b: gray * grayedPointColor.b + fade * (color?.b ?? (argb & 255) / 255),
+        a: gray * grayedPointColor.a * pointAlpha + fade * alpha * fillAlpha,
+      });
+    } else {
+      ctx.globalAlpha = fillAlpha * fade;
+      ctx.fillStyle =
+        selectedFill ??
+        `rgba(${(argb >>> 16) & 255}, ${(argb >>> 8) & 255}, ${argb & 255}, ${alpha})`;
     }
     ctx.beginPath();
     ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
     ctx.fill();
-    if (stroke) {
+    if (stroke && showSelection) {
       ctx.globalAlpha = pointAlpha * fade;
       // Canvas は線の中心を指定するので、塗りを覆わないよう半幅だけ外へずらす。
       ctx.beginPath();

@@ -943,7 +943,7 @@ export class GpuLayer {
       zoomScale: Math.pow(this.zoom, 0.3),
       width: this.canvas.width,
       height: this.canvas.height,
-      grayedPointColor: this.grayedPointColor,
+      grayedPointColor: this.getGrayedPointColor(),
       pointAlpha: this.pointAlpha,
       pointSizeScale: this.pointSizeScale,
       filters,
@@ -1666,6 +1666,11 @@ export class GpuLayer {
    */
   getFilteredPointDisplayMode(): FilteredPointDisplayMode {
     return this.filteredPointDisplayMode;
+  }
+
+  /** 通常点と選択点でフェード先を共有する。非表示モードでは透明にする。 */
+  getGrayedPointColor(): Color4f | null {
+    return this.filteredPointDisplayMode === 'grayed' ? this.grayedPointColor : null;
   }
 
   /**

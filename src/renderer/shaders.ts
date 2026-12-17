@@ -222,6 +222,7 @@ struct Uniforms {
   recededR: f32,                    // 受動とみなす予約色 RGB（負で無効＝色ベース判定なし）
   recededG: f32,
   recededB: f32,
+  fadeToGrayed: u32,                // 一致点のフェード先が不一致点の色なら 1
   grayedPointColor: vec4<f32>,      // フィルター不一致点の塗り色と不透明度
 }
 
@@ -229,8 +230,7 @@ struct VertexOutput {
   @builtin(position) position: vec4<f32>,
   @location(0) color: vec4<f32>,
   @location(1) pointCoord: vec2<f32>,
-  @location(2) fadeAlpha: f32,
-  @location(3) isReceded: f32,       // 1=受動層（dim/gray）, 0=焦点層
+  @location(2) isReceded: f32,       // 1=受動層（dim/gray）, 0=焦点層
 }
 
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
@@ -278,7 +278,7 @@ fn fadeForColumn(t: f32, lo: f32, hi: f32, width: f32, fadeMin: bool, fadeMax: b
   return a;
 }
 
-// gpuWhereConditions.fade に基づく per-point の alpha フェード係数。
+// gpuWhereConditions.fade に基づく点ごとの補間係数。
 // 各列の値を filterColumns から読み、フィルタ範囲 [min,max] の端でランプする。
 // どの列もフェード無し（fadeEdgeFlags==0）なら filterColumns を読まず即 1.0。
 fn computeFadeAlpha(pointIdx: u32) -> f32 {
@@ -347,13 +347,23 @@ fn vertexMain(
       abs(color.b - uniforms.recededB) < 0.004;
     output.isReceded = select(0.0, 1.0, isDim || isGrayColor);
     output.color = vec4<f32>(color.rgb, color.a * select(1.0, uniforms.selectionUnselectedAlpha, dim));
+
+    // 一致点だけを補間する。範囲端では不一致点と同じ色・受動層に揃える。
+    let fade = computeFadeAlpha(pointIdx);
+    if (uniforms.fadeToGrayed != 0u && fade < 1.0) {
+      output.color = mix(uniforms.grayedPointColor, output.color, fade);
+      if (fade == 0.0) {
+        output.isReceded = 1.0;
+      }
+    } else {
+      output.color.a *= fade;
+    }
   }
 
   let radius = point.size * uniforms.pointSizeScale * zoomScale;
   let offsetClip = quadPosition * radius * vec2<f32>(pixelToClipX, pixelToClipY);
   output.position = clipPos + vec4<f32>(offsetClip, 0.0, 0.0);
   output.pointCoord = (quadPosition + 1.0) * 0.5;
-  output.fadeAlpha = computeFadeAlpha(pointIdx);
 
   return output;
 }
@@ -377,7 +387,7 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
 
   let alpha = smoothstep(0.25, 0.23, distSq);
 
-  return vec4<f32>(input.color.rgb, input.color.a * alpha * uniforms.pointAlpha * input.fadeAlpha);
+  return vec4<f32>(input.color.rgb, input.color.a * alpha * uniforms.pointAlpha);
 }
 `;
 

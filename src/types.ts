@@ -93,7 +93,7 @@ export interface GpuWhereCondition {
   /** 最大値 (指定しない場合は +Infinity) */
   max?: number;
   /**
-   * オプション: フィルタ範囲の端で alpha を連続的にランプする soft-edge フェード。
+   * 範囲端では 'hidden' なら透明に、'grayed' なら grayedPointColor の RGBA に補間する。
    * 範囲 [min,max] のハードカットはそのまま、その端から内側へ width 分だけ
    * フェードする。colorSql 再評価を伴わず GPU uniform 更新のみで毎フレーム安価
    * に変化させられる（このフィルタ自体と同じコスト構造）。per-point 値は

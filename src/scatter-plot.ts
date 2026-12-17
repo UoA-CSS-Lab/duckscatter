@@ -357,7 +357,8 @@ export class ScatterPlot extends EventEmitter<ScatterPlotEventMap> {
     const mask = this.gpuLayer.getSelectionMask();
     if (mask && !(mask instanceof Promise)) {
       const { style, pointAlpha, pointSizeScale } = this.gpuLayer.getPickState();
-      this.labelLayer.render({ mask, style, pointAlpha, pointSizeScale });
+      const grayedPointColor = this.gpuLayer.getGrayedPointColor();
+      this.labelLayer.render({ mask, style, pointAlpha, pointSizeScale, grayedPointColor });
     } else {
       this.labelLayer.render(null);
     }

@@ -48,7 +48,7 @@ interface RenderUniformOptions {
   zoomScale: number;
   width: number;
   height: number;
-  grayedPointColor: Color4f;
+  grayedPointColor: Color4f | null;
   pointAlpha: number;
   pointSizeScale: number;
   filters: FilterRanges;
@@ -80,9 +80,13 @@ export function encodeRenderUniforms(options: RenderUniformOptions): ArrayBuffer
   u[38] = Number(outline > 0 && f[23] === 1);
   const rgb = options.recededColor;
   f.set(rgb ? [rgb[0] / 255, rgb[1] / 255, rgb[2] / 255] : [-1, -1, -1], 39);
-  // WGSL の vec4 は 16 バイト境界に揃えるため、42・43 は空ける。
-  const { r, g, b, a } = options.grayedPointColor;
-  f.set([r, g, b, a], 44);
+  // 不一致点を描くパスの指定とは別に、一致点のフェード先を伝える。
+  if (options.grayedPointColor) {
+    u[42] = 1;
+    const { r, g, b, a } = options.grayedPointColor;
+    // WGSL の vec4 は 16 バイト境界に揃えるため、43 は空ける。
+    f.set([r, g, b, a], 44);
+  }
   return buffer;
 }
 

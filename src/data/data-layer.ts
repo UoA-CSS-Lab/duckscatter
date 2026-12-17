@@ -11,7 +11,7 @@ import type {
 import { createError } from '../errors.js';
 import type { AllPointsData, GpuLayer, SelectionMask } from '../renderer/gpu-layer.js';
 import type { RenderFilterCondition } from '../renderer/point-uniforms.js';
-import { distSqToBounds, pointFilterAlpha, SpatialPointIndex } from './spatial-index.js';
+import { distSqToBounds, pointFilterFade, SpatialPointIndex } from './spatial-index.js';
 import { PointPacker, type PointCoordinates } from './point-packing.js';
 import { createLodSizeDistribution, passesLod, type LodSizeDistribution } from './lod.js';
 import { GPU_FILTER_COLUMN_COMPONENTS, MAX_GPU_FILTER_COLUMNS } from '../constants.js';
@@ -571,13 +571,13 @@ export class DataLayer {
   ): void {
     const { xArr, yArr } = this.pointsCache;
     const emit = (id: number) => {
-      const fade = pointFilterAlpha(
+      const fade = pointFilterFade(
         id,
         this.visibilityFlags,
         this.filterColumnData,
         this.gpuFilterRanges
       );
-      if (fade > 0) visit(xArr[id], yArr[id], this.pointSizes[id], this.pointColors[id], fade);
+      if (fade !== null) visit(xArr[id], yArr[id], this.pointSizes[id], this.pointColors[id], fade);
     };
     if (ids) {
       for (const id of ids) emit(id);
