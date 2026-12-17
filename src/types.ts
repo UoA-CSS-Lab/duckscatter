@@ -291,6 +291,8 @@ export interface DataOptions {
 }
 
 export interface GpuOptions {
+  /** 自動 LOD を有効にする（既定 true）。false では表示範囲とフィルターを保ったまま間引きを止める。 */
+  lodEnabled?: boolean;
   /** 自動 LOD の目標 GPU 処理時間 (ms、既定 1000 / 60)。絞り込みと点描画を含み、CPU ラベル描画は含まない。 */
   targetRenderTimeMs?: number;
   /** 背景色（デフォルト: 透明な黒） */
@@ -428,6 +430,8 @@ export interface FrameStats {
   drawnCountStatus: 'pending' | 'ready' | 'error';
   /** 総点数（parquet 行数） */
   totalPointCount: number;
+  /** 自動 LOD が有効か。無効時は lodKeepRatio が常に 1 になる。 */
+  lodEnabled: boolean;
   /** 自動 LOD の目標処理時間 (ms)。達成を保証する上限ではない。 */
   targetRenderTimeMs: number;
   /** 現在の LOD 保持率。実際の描画件数は表示範囲やフィルターにも依存する。 */

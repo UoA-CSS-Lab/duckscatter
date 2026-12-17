@@ -260,7 +260,14 @@ Enable instrumentation with `setInstrumentation(true)`. Read `getFrameStats().dr
 | `label-layer` | The library updated label data or settings, or synchronized the hover size scale. |
 | `interaction-callbacks` | The library updated interaction callbacks or mouse controls. |
 
-Set `gpu.targetRenderTimeMs` to choose a GPU time target for filtering and drawing points. DuckScatter adjusts the LOD keep ratio from those measurements. Loading and CPU label drawing add to the total time, and the workload determines the frame rate.
+自動 LOD は既定で有効です。間引かずに描画するには、初期化時または `update()` で `gpu.lodEnabled` を `false` にします。表示範囲とフィルターは引き続き適用されます。点が多いと描画に時間がかかることがあります。
+
+```typescript
+await plot.update({ gpu: { lodEnabled: false } });
+await plot.update({ gpu: { lodEnabled: true } }); // 自動調整を再開する
+```
+
+`gpu.targetRenderTimeMs` は絞り込みと点描画にかける GPU 時間の目標値です。LOD がオフの間も計測は続きますが、保持率は `1` に固定されます。再び有効にすると、設定済みの目標値を使って全点から調整を始めます。データの読み込みや CPU でのラベル描画は計測に含まれません。
 
 If you used `data.visiblePointLimit`, `DEFAULT_VISIBLE_POINT_LIMIT`, or `pointBudget`, use the time target and read the resulting `lodKeepRatio`. Import `DEFAULT_TARGET_RENDER_TIME_MS` for the default value.
 

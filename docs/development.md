@@ -48,6 +48,7 @@ console.log(plot.getLastUpdatePlan());
 | `processedCount` | Points scanned by the most recent compute pass. This is currently all points. |
 | `drawnCount` | The GPU match list length after LOD, before the vertex shader skips selections. It excludes gray nonmatches and does not count the Canvas overlay separately. |
 | `cpuEncodeMs` | CPU time within the GPU layer, before label drawing. |
+| `lodEnabled` | 自動 LOD の有効状態。オフのときは `lodKeepRatio` が `1` に固定される。 |
 | `targetRenderTimeMs` | The requested GPU processing time target. |
 | `lodKeepRatio` | Fraction retained during LOD sampling, before viewport and filter checks. |
 | `renderTimeMs` / `renderTimeSource` | Most recent filtering and drawing measurement and its source. `timestamp-query` uses GPU timestamps. `queue` includes queue wait time and JavaScript notification delays. The value is `null` before a measurement is available. |
