@@ -16,8 +16,7 @@ export function ControlPanel() {
     updateSearch,
     updateLabelFilter,
   } = useScatterPlot();
-  // サイズ変更だけはデータの読み込みが完了してから受け付ける。
-  const sizeDisabled = !state.isInitialized || state.isLoading;
+  const ready = state.plot !== null;
 
   return (
     <div className="w-80 bg-zinc-100 border-r border-zinc-300 p-4 flex flex-col gap-4 overflow-y-auto">
@@ -41,7 +40,7 @@ export function ControlPanel() {
         max={10}
         step={0.05}
         defaultValue={1}
-        disabled={sizeDisabled}
+        disabled={!ready}
         onChange={updatePointSizeScale}
         formatValue={(value) => `${value.toFixed(2)}x`}
         minLabel="0.1x"
@@ -53,7 +52,7 @@ export function ControlPanel() {
         max={32}
         step={1}
         defaultValue={DEFAULT_LABEL_FONT_SIZE}
-        disabled={sizeDisabled}
+        disabled={!ready}
         onChange={updateLabelFontSize}
         formatValue={(value) => `${value} px`}
         minLabel="8 px"
@@ -64,15 +63,15 @@ export function ControlPanel() {
       <TextFilterInput
         label="Search Headlines"
         placeholder="Filter by headline..."
-        ready={state.isInitialized}
-        disabled={!state.isInitialized || !state.hasHeadlineText}
+        ready={ready}
+        disabled={!ready || !state.hasHeadlineText}
         apply={updateSearch}
       />
       <FilteredPointModeSelector />
       <TextFilterInput
         label="Filter Labels"
         placeholder="Filter by label or description..."
-        ready={state.isInitialized}
+        ready={ready}
         apply={updateLabelFilter}
       />
       <HoverControlPanel />

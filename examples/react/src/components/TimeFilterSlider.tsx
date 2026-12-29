@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react';
+import { clamp, useUncontrolled } from '@mantine/hooks';
 import { useScatterPlot } from '../context/ScatterPlotContext';
 
 // 公開日は日単位なので、両端を UTC の日付境界に保つ。
@@ -48,36 +48,12 @@ function TimeRangeControl({
   timeRange: { min: number; max: number };
   updateTimeFilter: (min: number | null, max: number | null) => Promise<void>;
 }) {
-  const [minValue, setMinValue] = useState(timeRange.min);
-  const [maxValue, setMaxValue] = useState(timeRange.max);
-
-  const handleMinChange = useCallback(
-    (e: React.ChangeEvent<HTMLInputElement>) => {
-      const newMin = parseFloat(e.target.value);
-      // 下端が上端を超えないようにする。
-      const clampedMin = Math.min(newMin, maxValue);
-      setMinValue(clampedMin);
-      updateTimeFilter(clampedMin, maxValue);
-    },
-    [maxValue, updateTimeFilter]
-  );
-
-  const handleMaxChange = useCallback(
-    (e: React.ChangeEvent<HTMLInputElement>) => {
-      const newMax = parseFloat(e.target.value);
-      // 上端が下端を下回らないようにする。
-      const clampedMax = Math.max(newMax, minValue);
-      setMaxValue(clampedMax);
-      updateTimeFilter(minValue, clampedMax);
-    },
-    [minValue, updateTimeFilter]
-  );
-
-  const handleReset = useCallback(() => {
-    setMinValue(timeRange.min);
-    setMaxValue(timeRange.max);
-    void updateTimeFilter(null, null);
-  }, [timeRange, updateTimeFilter]);
+  // 両端を一緒に更新する。未指定なら全期間を表示し、GPU の条件そのものを外す。
+  const [selection, setSelection] = useUncontrolled<typeof timeRange | null>({
+    defaultValue: null,
+    onChange: (range) => void updateTimeFilter(range?.min ?? null, range?.max ?? null),
+  });
+  const { min: minValue, max: maxValue } = selection ?? timeRange;
 
   // SQL が返す UNIX 秒を UTC の公開日として表示する。
   const formatTime = (timestamp: number) => {
@@ -99,7 +75,7 @@ function TimeRangeControl({
       <div className="flex justify-between items-center">
         <label className="text-sm font-medium text-zinc-700">Publish Date</label>
         <button
-          onClick={handleReset}
+          onClick={() => setSelection(null)}
           className="text-xs text-zinc-500 hover:text-zinc-800 underline"
         >
           Reset
@@ -127,7 +103,12 @@ function TimeRangeControl({
           max={timeRange.max}
           step={SECONDS_PER_DAY}
           value={minValue}
-          onChange={handleMinChange}
+          onChange={(event) =>
+            setSelection({
+              min: clamp(event.currentTarget.valueAsNumber, timeRange.min, maxValue),
+              max: maxValue,
+            })
+          }
           className={RANGE_INPUT_CLASS}
         />
 
@@ -139,7 +120,12 @@ function TimeRangeControl({
           max={timeRange.max}
           step={SECONDS_PER_DAY}
           value={maxValue}
-          onChange={handleMaxChange}
+          onChange={(event) =>
+            setSelection({
+              min: minValue,
+              max: clamp(event.currentTarget.valueAsNumber, minValue, timeRange.max),
+            })
+          }
           className={RANGE_INPUT_CLASS}
         />
       </div>

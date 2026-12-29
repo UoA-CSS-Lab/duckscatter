@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react';
+import { useUncontrolled } from '@mantine/hooks';
 
 interface SliderProps {
   /** ラベルテキスト */
@@ -15,9 +15,7 @@ interface SliderProps {
   disabled?: boolean;
   /** 値変更時のコールバック */
   onChange: (value: number) => void;
-  /** 値のパース関数（デフォルト: parseFloat） */
-  parseValue?: (v: string) => number;
-  /** 表示用のフォーマット関数（デフォルト: 小数点2桁） */
+  /** 表示用のフォーマット関数（デフォルト: 小数点 2 桁） */
   formatValue?: (v: number) => string;
   /** 左端のラベル */
   minLabel?: string;
@@ -36,21 +34,11 @@ export function Slider({
   defaultValue,
   disabled = false,
   onChange,
-  parseValue = parseFloat,
   formatValue = (v) => v.toFixed(2),
   minLabel,
   maxLabel,
 }: SliderProps) {
-  const [value, setValue] = useState(defaultValue);
-
-  const handleChange = useCallback(
-    (e: React.ChangeEvent<HTMLInputElement>) => {
-      const newValue = parseValue(e.target.value);
-      setValue(newValue);
-      onChange(newValue);
-    },
-    [onChange, parseValue]
-  );
+  const [value, setValue] = useUncontrolled({ defaultValue, onChange });
 
   return (
     <div className="flex flex-col gap-2">
@@ -65,7 +53,7 @@ export function Slider({
         step={step}
         value={value}
         disabled={disabled}
-        onChange={handleChange}
+        onChange={(event) => setValue(event.currentTarget.valueAsNumber)}
         className="w-full h-2 bg-zinc-200 rounded-lg appearance-none cursor-pointer accent-blue-500 disabled:opacity-50 disabled:cursor-not-allowed"
       />
       {(minLabel || maxLabel) && (
