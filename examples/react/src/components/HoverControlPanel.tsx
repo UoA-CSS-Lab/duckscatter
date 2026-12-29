@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useToggle } from '@mantine/hooks';
 import { useScatterPlot, useScatterPlotHover } from '../context/ScatterPlotContext';
 import { PointList } from './PointList';
 import { LabelList } from './LabelList';
@@ -8,7 +8,7 @@ type Tab = 'points' | 'labels';
 export function HoverControlPanel() {
   const { clearAllHover } = useScatterPlot();
   const { hoveredLabel, hoveredPoint } = useScatterPlotHover();
-  const [activeTab, setActiveTab] = useState<Tab>('points');
+  const [activeTab, setActiveTab] = useToggle<Tab>(['points', 'labels']);
 
   return (
     <div className="flex flex-col gap-3">

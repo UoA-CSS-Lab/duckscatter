@@ -1,4 +1,5 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect } from 'react';
+import { useDebouncedCallback, useId, useInputState } from '@mantine/hooks';
 
 interface TextFilterInputProps {
   label: string;
@@ -17,21 +18,21 @@ export function TextFilterInput({
   apply,
 }: TextFilterInputProps) {
   const id = useId();
-  const [value, setValue] = useState('');
+  const [value, setValue] = useInputState('');
+  const applyFilter = useDebouncedCallback(async (text: string) => {
+    try {
+      await apply(text);
+    } catch (error) {
+      console.error('Text filter update failed:', error);
+    }
+  }, 300);
 
+  // 読み込み中に入力したラベルも初期化後に反映し、無効になったら予約を取り消す。
   useEffect(() => {
     if (!ready || disabled) return;
-    const timeout = setTimeout(() => {
-      void (async () => {
-        try {
-          await apply(value);
-        } catch (error) {
-          console.error('Text filter update failed:', error);
-        }
-      })();
-    }, 300);
-    return () => clearTimeout(timeout);
-  }, [value, ready, disabled, apply]);
+    applyFilter(value);
+    return applyFilter.cancel;
+  }, [value, ready, disabled, applyFilter]);
 
   return (
     <div className="flex flex-col gap-2">
@@ -43,7 +44,7 @@ export function TextFilterInput({
         type="text"
         value={value}
         disabled={disabled}
-        onChange={(event) => setValue(event.target.value)}
+        onChange={setValue}
         placeholder={placeholder}
         className="px-3 py-2 bg-white border border-zinc-300 rounded text-zinc-800 text-sm"
       />

@@ -1,4 +1,5 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect } from 'react';
+import { useDisclosure, useId, useInterval, useSetState, useTimeout } from '@mantine/hooks';
 import { useScatterPlot } from '../context/ScatterPlotContext';
 import type { FrameStats, ScatterPlot } from '@uoa-css-lab/duckscatter';
 import { readDuckdbMemory } from '../utils/memoryUsage';
@@ -16,8 +17,16 @@ function Row({ k, v }: { k: string; v: string }) {
 }
 
 export function PerfOverlay() {
-  const [isOpen, setIsOpen] = useState(true);
+  const {
+    state: { plot },
+  } = useScatterPlot();
+  const [isOpen, { toggle }] = useDisclosure(true);
   const panelId = useId();
+  // 計測 API のないバージョンでは、診断用の問い合わせも開始しない。
+  const canMeasure =
+    plot &&
+    typeof plot.setInstrumentation === 'function' &&
+    typeof plot.getFrameStats === 'function';
 
   return (
     <div className="pointer-events-none absolute bottom-3 left-3 z-50 flex w-64 max-w-[calc(100%_-_1.5rem)] select-none flex-col-reverse rounded-lg bg-black/80 text-xs text-gray-100 shadow-lg @max-[26rem]:bottom-14">
@@ -25,7 +34,7 @@ export function PerfOverlay() {
         type="button"
         aria-expanded={isOpen}
         aria-controls={panelId}
-        onClick={() => setIsOpen((open) => !open)}
+        onClick={toggle}
         className={`pointer-events-auto flex cursor-pointer items-center justify-between gap-3 px-3 py-1.5 font-semibold text-emerald-400 hover:bg-white/10 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-emerald-400 ${
           isOpen ? 'rounded-b-lg border-t border-white/10' : 'rounded-lg'
         }`}
@@ -38,69 +47,48 @@ export function PerfOverlay() {
       </button>
       <div id={panelId} hidden={!isOpen}>
         {/* 閉じたときは計測コンポーネントを外し、ポーリングも止める。 */}
-        {isOpen && <PerfReadings />}
+        {isOpen && canMeasure && <PerfReadings plot={plot} />}
       </div>
     </div>
   );
 }
 
 /**
- * フレーム計測とメモリの表示。GPU の確保量はフレーム統計と一緒に 250ms ごとに取得する。
+ * フレーム計測とメモリの表示。GPU の確保量はフレーム統計と一緒に 250 ms ごとに取得する。
  * DuckDB は別の低頻度ポーリングにし、描画のたびに診断用 SQL が走らないようにする。
  */
-function PerfReadings() {
-  const { plot, state } = useScatterPlot();
-  const [frameReading, setFrameReading] = useState<{
-    plot: ScatterPlot;
-    stats: FrameStats;
-  } | null>(null);
-  const [duckdbMemory, setDuckdbMemory] = useState<{
-    plot: ScatterPlot;
-    bytes: number | null;
-  } | null>(null);
-  useEffect(() => {
-    if (!plot || !state.isInitialized) return;
-    // 旧 duckscatter（計測 API なし）では何もしない
-    if (
-      typeof (plot as { setInstrumentation?: unknown }).setInstrumentation !== 'function' ||
-      typeof (plot as { getFrameStats?: unknown }).getFrameStats !== 'function'
-    ) {
-      return;
-    }
-    plot.setInstrumentation(true);
-    const id = setInterval(() => setFrameReading({ plot, stats: plot.getFrameStats() }), 250);
-    return () => {
-      clearInterval(id);
-      plot.setInstrumentation(false);
-    };
-  }, [plot, state.isInitialized]);
+function PerfReadings({ plot }: { plot: ScatterPlot }) {
+  const [{ stats, memoryBytes }, setReadings] = useSetState<{
+    stats: FrameStats | null;
+    memoryBytes?: number | null;
+  }>({ stats: null });
 
   useEffect(() => {
-    if (!plot || !state.isInitialized) return;
+    plot.setInstrumentation(true);
+    return () => plot.setInstrumentation(false);
+  }, [plot]);
+  useInterval(() => setReadings({ stats: plot.getFrameStats() }), 250, { autoInvoke: true });
+
+  // 次の取得は完了から 1 秒後に予約し、遅いクエリでも診断要求を重ねない。
+  const { start: schedule, clear: cancel } = useTimeout((read: () => void) => read(), 1000);
+  useEffect(() => {
     let cancelled = false;
-    let timeout: ReturnType<typeof setTimeout> | undefined;
     const runQuery = plot.runQuery.bind(plot);
     const updateMemory = async () => {
-      try {
-        const bytes = await readDuckdbMemory(runQuery);
-        if (!cancelled) setDuckdbMemory({ plot, bytes });
-      } catch {
-        // 取得失敗を実測 0 として表示しない。描画自体は継続する。
-        if (!cancelled) setDuckdbMemory({ plot, bytes: null });
-      } finally {
-        // 完了から 1 秒後に次を取得し、遅いクエリでも診断要求を重ねない。
-        if (!cancelled) timeout = setTimeout(() => void updateMemory(), 1000);
-      }
+      // 未取得の undefined と取得失敗の null を実測 0 と区別する。
+      const memoryBytes = await readDuckdbMemory(runQuery).catch(() => null);
+      if (cancelled) return;
+      setReadings({ memoryBytes });
+      schedule(updateMemory);
     };
     void updateMemory();
     return () => {
       cancelled = true;
-      clearTimeout(timeout);
+      cancel();
     };
-  }, [plot, state.isInitialized]);
+  }, [plot, setReadings, schedule, cancel]);
 
-  const stats = frameReading?.plot === plot ? frameReading.stats : null;
-  if (!stats || !plot || !state.isInitialized) return null;
+  if (!stats) return null;
 
   const pct =
     stats.totalPointCount > 0
@@ -108,13 +96,12 @@ function PerfReadings() {
       : 0;
 
   const deltaCompute = Math.max(0, stats.gpuComputeMs - stats.gpuIdleMs);
-  // プロットを差し替えた直後は、前の DB の結果を新しいファイルの数値として表示しない。
-  const currentMemory = duckdbMemory?.plot === plot ? duckdbMemory : null;
-  const duckdbMemoryText = currentMemory
-    ? currentMemory.bytes === null
-      ? '取得失敗'
-      : `${(currentMemory.bytes / (1024 * 1024)).toFixed(2)} MiB`
-    : '未取得';
+  const duckdbMemoryText =
+    memoryBytes === undefined
+      ? '未取得'
+      : memoryBytes === null
+        ? '取得失敗'
+        : `${(memoryBytes / (1024 * 1024)).toFixed(2)} MiB`;
   const gpuMemoryText =
     typeof stats.gpuAllocatedBytes === 'number'
       ? `${(stats.gpuAllocatedBytes / (1024 * 1024)).toFixed(2)} MiB`

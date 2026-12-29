@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useMemo, useRef } from 'react';
+import { clamp, useIsomorphicEffect, useMousePosition, useViewportSize } from '@mantine/hooks';
 import { useScatterPlotHover } from '../context/ScatterPlotContext';
 import { formatPublishDate } from '../utils/formatPublishDate';
 
@@ -7,31 +8,12 @@ function readText(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
 
-interface HoverInfoDisplayProps {
-  containerRef: RefObject<HTMLDivElement | null>;
-}
-
-export function HoverInfoDisplay({ containerRef }: HoverInfoDisplayProps) {
+export function HoverInfoDisplay({ hovered }: { hovered: boolean }) {
   const { hoveredLabel, hoveredPoint } = useScatterPlotHover();
   const cardRef = useRef<HTMLDivElement>(null);
-  const [mousePosition, setMousePosition] = useState<{ x: number; y: number } | null>(null);
-
-  // マウス座標はツールチップ内だけで保持する。
-  useEffect(() => {
-    const container = containerRef.current;
-    if (!container) return;
-    const listeners = new AbortController();
-    const { signal } = listeners;
-    container.addEventListener(
-      'mousemove',
-      (event) => {
-        setMousePosition({ x: event.clientX, y: event.clientY });
-      },
-      { signal }
-    );
-    container.addEventListener('mouseleave', () => setMousePosition(null), { signal });
-    return () => listeners.abort();
-  }, [containerRef]);
+  // 固定配置なのでキャンバス内の相対座標ではなく、画面上の座標を使う。
+  const { x, y } = useMousePosition();
+  const viewport = useViewportSize();
 
   const content = useMemo(() => {
     const label = hoveredLabel;
@@ -59,36 +41,26 @@ export function HoverInfoDisplay({ containerRef }: HoverInfoDisplayProps) {
     };
   }, [hoveredLabel, hoveredPoint]);
 
-  useLayoutEffect(() => {
+  useIsomorphicEffect(() => {
     const card = cardRef.current;
-    if (!card || !content || !mousePosition) return;
+    if (!card || !viewport.width || !viewport.height) return;
     const { width, height } = card.getBoundingClientRect();
     const margin = 12;
     const gap = 16;
     // 右端・下端ではカーソルの反対側へ置き、カード全体を画面内に収める。
-    const left =
-      mousePosition.x + gap + width <= window.innerWidth - margin
-        ? mousePosition.x + gap
-        : mousePosition.x - gap - width;
-    const top =
-      mousePosition.y + gap + height <= window.innerHeight - margin
-        ? mousePosition.y + gap
-        : mousePosition.y - gap - height;
-    card.style.left = `${Math.max(margin, Math.min(left, window.innerWidth - width - margin))}px`;
-    card.style.top = `${Math.max(margin, Math.min(top, window.innerHeight - height - margin))}px`;
-  }, [content, mousePosition]);
+    const left = x + gap + width <= viewport.width - margin ? x + gap : x - gap - width;
+    const top = y + gap + height <= viewport.height - margin ? y + gap : y - gap - height;
+    card.style.left = `${clamp(left, margin, viewport.width - width - margin)}px`;
+    card.style.top = `${clamp(top, margin, viewport.height - height - margin)}px`;
+  }, [content, hovered, x, y, viewport]);
 
-  if (!content || !mousePosition) return null;
+  if (!content || !hovered) return null;
 
   return (
     <div
       ref={cardRef}
       role="tooltip"
       className="fixed z-50 pointer-events-none w-80 max-w-[calc(100vw-24px)] max-h-[calc(100vh-24px)] overflow-hidden rounded border border-zinc-300 bg-white p-3 text-sm text-zinc-800 shadow-md"
-      style={{
-        left: mousePosition.x + 16,
-        top: mousePosition.y + 16,
-      }}
     >
       {content.title && <h3 className="break-words font-medium leading-5">{content.title}</h3>}
       {content.description && (

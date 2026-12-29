@@ -1,18 +1,18 @@
-import { useLayoutEffect, useState, type RefObject } from 'react';
+import { useState } from 'react';
+import { useIsomorphicEffect } from '@mantine/hooks';
 import type { ScatterPlot, ScatterPlotScale, ScatterPlotView } from '@uoa-css-lab/duckscatter';
 
 interface ScaleBarProps {
   plot: ScatterPlot;
-  canvasRef: RefObject<HTMLCanvasElement | null>;
+  canvasWidth: number;
 }
 
 /** 右下の線が表す座標距離を示す。パンだけでは縮尺は変わらない。 */
-export function ScaleBar({ plot, canvasRef }: ScaleBarProps) {
+export function ScaleBar({ plot, canvasWidth }: ScaleBarProps) {
   const [scale, setScale] = useState<ScatterPlotScale | null>(null);
 
-  useLayoutEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
+  useIsomorphicEffect(() => {
+    if (!canvasWidth) return;
     let previous = plot.getViewState();
     const measure = () => setScale(plot.getScale());
     const onView = (view: ScatterPlotView) => {
@@ -25,18 +25,15 @@ export function ScaleBar({ plot, canvasRef }: ScaleBarProps) {
       previous = view;
       measure();
     };
-    // ブラウザーの拡大操作など、描画寸法を変えずに CSS 幅だけが変わる場合も追う。
-    const observer = new ResizeObserver(measure);
-    observer.observe(canvas);
+    // CSS 幅だけが変わった場合も、キャンバス側で計測した幅を契機に再取得する。
     plot.on('viewchange', onView);
     measure();
     return () => {
-      observer.disconnect();
       plot.off('viewchange', onView);
     };
-  }, [plot, canvasRef]);
+  }, [plot, canvasWidth]);
 
-  if (!scale) return null;
+  if (!canvasWidth || !scale) return null;
   return (
     <div
       role="img"
